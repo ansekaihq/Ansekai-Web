@@ -2,6 +2,24 @@
 
 Ansekai SDK for browser games and Node. It has no dependencies.
 
+## Install
+
+```sh
+npm install @ansekai/web
+```
+
+A page without a bundler loads it from a CDN as a module, pin the version:
+
+```html
+<script type="module">
+  import { createClient } from "https://cdn.jsdelivr.net/npm/@ansekai/web@1.0.0/+esm";
+</script>
+```
+
+`https://unpkg.com/@ansekai/web@1.0.0/dist/index.js` and `https://esm.sh/@ansekai/web@1.0.0` serve the same files.
+
+## Use
+
 ```ts
 import { createClient, AnsekaiError } from "@ansekai/web";
 

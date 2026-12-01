@@ -1,11 +1,28 @@
 {
   "name": "@ansekai/web",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "license": "MIT",
   "description": "Ansekai SDK for browsers and Node",
+  "keywords": [
+    "ansekai",
+    "game",
+    "backend",
+    "multiplayer",
+    "realtime",
+    "websocket",
+    "webtransport"
+  ],
+  "homepage": "https://ansekai.dev",
+  "bugs": "https://github.com/wyrexdev/Ansekai-Web/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wyrexdev/Ansekai-Web.git"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "jsdelivr": "./dist/index.js",
+  "unpkg": "./dist/index.js",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -17,8 +34,9 @@
   ],
   "sideEffects": false,
   "scripts": {
-    "build": "tsc",
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc",
     "test": "tsc && node --test \"test/*.test.mjs\"",
+    "prepublishOnly": "npm run build && node --test \"test/*.test.mjs\"",
     "example": "tsc && node examples/basic-site/serve.mjs",
     "isles": "tsc && node examples/open-world/serve.mjs",
     "fps": "tsc && node examples/fps/serve.mjs"
@@ -29,5 +47,8 @@
   "devDependencies": {
     "@types/node": "^22.20.5",
     "typescript": "^7.0.2"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }
