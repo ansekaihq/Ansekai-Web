@@ -42,7 +42,7 @@
     "fps": "tsc && node examples/fps/serve.mjs"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "devDependencies": {
     "@types/node": "^22.20.5",

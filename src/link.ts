@@ -250,7 +250,8 @@ class TcpTransport extends LinkTransport {
     super(session, timeoutMs);
 
     this.socket = connect(session.tcpPort, host);
-    this.socket.on("data", (data) => this.read(data));
+    // No encoding is set on the socket, so its data is always a Buffer
+    this.socket.on("data", (data) => this.read(data as Buffer));
     this.socket.on("error", () => {});
     this.socket.on("close", () => this.events?.lost());
     this.socket.unref();
