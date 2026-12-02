@@ -13,10 +13,10 @@
     "webtransport"
   ],
   "homepage": "https://ansekai.dev",
-  "bugs": "https://github.com/wyrexdev/Ansekai-Web/issues",
+  "bugs": "https://github.com/ansekaihq/Ansekai-Web/issues",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/wyrexdev/Ansekai-Web.git"
+    "url": "git+https://github.com/ansekaihq/Ansekai-Web.git"
   },
   "type": "module",
   "main": "./dist/index.js",
