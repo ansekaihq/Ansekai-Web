@@ -24,7 +24,7 @@ A page without a bundler loads it from a CDN as a module, pin the version:
 import { createClient, AnsekaiError } from "@ansekai/web";
 
 const ansekai = createClient({
-  url: "https://your-server",
+  url: "https://ansekai.dev",
   gameKey: "key from the SDK page of the panel",
 });
 
@@ -43,7 +43,7 @@ try {
 
 The Auth module of the game must have the email and password method on.
 
-`url` is the address of your site. When the game lives on another server of the network, the client asks once where, remembers it on the device and talks to that server from then on.
+`url` is `https://ansekai.dev`. When the game lives on another server of the network, the client asks once where, remembers it on the device and talks to that server from then on.
 
 ## Connections
 
