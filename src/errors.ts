@@ -29,6 +29,7 @@ const messages: Record<string, string> = {
   too_many_paths: "This game has too many paths.",
   too_many_subscriptions: "A connection can listen to 32 paths at most.",
   live_connection_needed: "This needs a WebSocket, TCP or UDP connection.",
+  players_cant_open: "This room template doesn't let players open rooms, turn on Players can open rooms for it on the panel.",
   storage_full: "The room of this game's plan is full.",
   rpc_not_found: "No live plugin offers this function.",
   plugin_error: "The plugin failed, the logs in the panel say why.",
