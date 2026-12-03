@@ -1,6 +1,6 @@
 {
   "name": "@ansekai/web",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "license": "MIT",
   "description": "Ansekai SDK for browsers and Node",
   "keywords": [
@@ -21,6 +21,9 @@
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "browser": {
+    "./dist/link.js": "./dist/link-browser.js"
+  },
   "jsdelivr": "./dist/index.js",
   "unpkg": "./dist/index.js",
   "exports": {
