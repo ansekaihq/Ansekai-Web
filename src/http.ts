@@ -62,6 +62,10 @@ async function forgetHome(options: HttpOptions): Promise<boolean> {
   return true;
 }
 
+const maxBusyTries = 3;
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
 type RequestOptions = {
   method: "GET" | "POST";
   token?: string | undefined;
@@ -88,6 +92,7 @@ export async function request<Result>(
   onLane?: (lane: string) => void,
   onFiles?: (road: string) => void,
   retried = false,
+  busyTries = 0,
 ): Promise<Result> {
   await locate(options);
 
@@ -112,7 +117,7 @@ export async function request<Result>(
     });
   } catch (error) {
     if (!retried && (await forgetHome(options))) {
-      return request(options, path, call, onProtocol, onLane, onFiles, true);
+      return request(options, path, call, onProtocol, onLane, onFiles, true, busyTries);
     }
 
     throw new AnsekaiError(error instanceof DOMException && error.name === "TimeoutError" ? "timeout" : "network_error");
@@ -143,11 +148,20 @@ export async function request<Result>(
   if (response.status === 421 && body?.home && !retried) {
     await moveHome(options, body.home);
 
-    return request(options, path, call, onProtocol, onLane, onFiles, true);
+    return request(options, path, call, onProtocol, onLane, onFiles, true, busyTries);
+  }
+
+  const retryAfter = body?.retryAfter ?? Number(response.headers.get("Retry-After") ?? 0);
+
+  // A full server didn't run the call, it goes again after the wait it named, spread so a crowd that was turned away together doesn't come back together
+  if (response.status === 503 && body?.error === "busy" && busyTries < maxBusyTries) {
+    await wait((retryAfter > 0 ? retryAfter : 1) * 1000 * (0.5 + Math.random()));
+
+    return request(options, path, call, onProtocol, onLane, onFiles, retried, busyTries + 1);
   }
 
   if (!response.ok) {
-    throw new AnsekaiError(body?.error ?? "server_error", response.status, body?.retryAfter ?? 0);
+    throw new AnsekaiError(body?.error ?? "server_error", response.status, retryAfter > 0 ? retryAfter : 0);
   }
 
   return body as Result;

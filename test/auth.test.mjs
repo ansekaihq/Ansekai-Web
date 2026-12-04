@@ -161,6 +161,36 @@ test("a body that isn't JSON is still an error", async () => {
   await assert.rejects(ansekai.auth.login("a@b.co", "x"), { code: "server_error", status: 502 });
 });
 
+test("a full server is asked again after its wait, a crowd at a launch sees no error", async () => {
+  let asked = 0;
+  const fetch = async () => {
+    asked += 1;
+
+    return asked < 3
+      ? new Response(JSON.stringify({ error: "busy" }), { status: 503, headers: { "Retry-After": "0.01" } })
+      : new Response(JSON.stringify({ player: { id: "p1", email: null, guest: true }, token: "t1" }), { status: 201 });
+  };
+  const ansekai = createClient({ url: "http://game.test", gameKey: "key", fetch: alone(fetch) });
+
+  const player = await ansekai.auth.guest();
+
+  assert.equal(player.id, "p1");
+  assert.equal(asked, 3);
+});
+
+test("a server that stays full gives busy after a few tries", async () => {
+  let asked = 0;
+  const fetch = async () => {
+    asked += 1;
+
+    return new Response(JSON.stringify({ error: "busy" }), { status: 503, headers: { "Retry-After": "0.01" } });
+  };
+  const ansekai = createClient({ url: "http://game.test", gameKey: "key", fetch: alone(fetch) });
+
+  await assert.rejects(ansekai.auth.guest(), { code: "busy", status: 503 });
+  assert.equal(asked, 4);
+});
+
 test("a slow server times out", async () => {
   const fetch = (_, init) => new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason)));
   const ansekai = createClient({ url: "http://game.test", gameKey: "key", fetch: alone(fetch), timeoutMs: 20 });

@@ -10,6 +10,7 @@ const messages: Record<string, string> = {
   not_signed_in: "No player is signed in.",
   token_expired: "The session of this player is over, sign in again.",
   rate_limited: "Too many requests, wait and try again.",
+  busy: "The server is full right now, try again in a moment.",
   ip_blocked: "This address can't reach the module.",
   sdk_disabled: "This module is closed to game clients.",
   invalid_key_name: "Use 1 to 128 letters, digits and _ - . : in a key.",
