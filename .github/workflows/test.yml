@@ -20,9 +20,9 @@ jobs:
       matrix:
         node: [22, 24, 26]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node }}
 
@@ -39,18 +39,31 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      # Node 24 has npm 11, the first that publishes as a trusted publisher of npmjs.com without a token
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
           registry-url: https://registry.npmjs.org
 
       # A tag that doesn't match the version in package.json would publish something else than it names
       - name: Check the version
         run: test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
 
-      - run: npm ci --no-audit --no-fund
-      - run: npm publish --provenance
+      # A tag pushed again finds its version already on npm, that is no failure
+      - name: Check npm
+        id: npm
+        run: |
+          if npm view "$(node -p 'require("./package.json").name')@${GITHUB_REF_NAME#v}" version > /dev/null 2>&1; then
+            echo "published=yes" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.npm.outputs.published != 'yes'
+        run: npm ci --no-audit --no-fund
+
+      # A trusted publisher needs no token, NPM_TOKEN is only for a package that has none yet
+      - if: steps.npm.outputs.published != 'yes'
+        run: npm publish --provenance
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
