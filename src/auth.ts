@@ -47,10 +47,24 @@ export class Auth {
     return this.start((await this.connection.send({ method: "auth.guest", params: {} })) as SignedIn);
   }
 
+  // Sign in with the ID token that Google gave the game, like the credential of Google Identity Services
+  // A new Google account becomes a player, a player who registered its email gets it
+  async google(idToken: string): Promise<Player> {
+    return this.start((await this.connection.send({ method: "auth.google", params: { idToken } })) as SignedIn);
+  }
+
   // Give the guest of this device an email and a password, it keeps its id and everything it saved
   async upgrade(email: string, password: string): Promise<Player> {
-    const answer = (await this.call("auth.upgrade", { email, password })) as { player: Player };
+    return this.keep((await this.call("auth.upgrade", { email, password })) as { player: Player });
+  }
 
+  // Give the guest of this device a Google account, it keeps its id and everything it saved
+  async upgradeGoogle(idToken: string): Promise<Player> {
+    return this.keep((await this.call("auth.upgrade", { idToken })) as { player: Player });
+  }
+
+  // The player changed and the session goes on
+  private async keep(answer: { player: Player }): Promise<Player> {
     if (this.session) {
       this.session = { ...this.session, player: answer.player };
 

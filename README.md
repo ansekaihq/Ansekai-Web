@@ -64,6 +64,8 @@ A browser can't open TCP or UDP sockets, so it stays on HTTP or moves to WebSock
 | `auth.login(email, password)` | Signs a player in |
 | `auth.guest()` | Starts a player without an account, the game must have guests on in the panel. The player has `guest: true` and no email |
 | `auth.upgrade(email, password)` | Gives the guest of this device an email and a password, it keeps its id, its saves and its session. Needs email and password on too |
+| `auth.google(idToken)` | Signs in with the ID token Google gave the game, like the `credential` of Google Identity Services. The game must have Google on and the client ID in the panel. A player who registered the same email gets the account |
+| `auth.upgradeGoogle(idToken)` | Gives the guest of this device a Google account, it keeps its id, its saves and its session |
 | `auth.logout()` | Signs out, the device forgets the player even if the server can't be reached |
 | `auth.me()` | Asks the server who is signed in, it throws `token_expired` when the session is over |
 | `auth.expiresAt` | When the session ends, `null` if it never ends |
