@@ -154,6 +154,7 @@ const winter = ansekai.content.config("event.winter", false);
 | `content.text(key, params, fallback)` | A text, `{name}` in it takes `params.name`. A missing key gives `fallback`, or the key itself |
 | `content.has(key)` | Whether the version has the text |
 | `content.config(key, fallback)` | A value of remote config, `fallback` when it is missing or of another type |
+| `content.texts`, `content.configs` | Every text and every config value of the version |
 | `content.language`, `content.version` | What was loaded |
 
 A text missing in a language already holds the one of the default language. Nothing needs a signed in player.

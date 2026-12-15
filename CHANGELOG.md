@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The README lists `content.texts` and `content.configs`.
+
 ## 1.2.0
 
 - Content: `content.load(language)` gets the texts and remote config the panel published, `content.text(key, params)` and `content.config(key, fallback)` read them. The device keeps the last version, a start with nothing new is one small request and a start offline uses what it kept.
