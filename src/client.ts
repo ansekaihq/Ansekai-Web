@@ -1,5 +1,6 @@
 import { Auth } from "./auth.js";
 import { Cache } from "./cache.js";
+import { Content } from "./content.js";
 import { Data } from "./data.js";
 import { Storage } from "./files.js";
 import { AnsekaiError } from "./errors.js";
@@ -29,6 +30,7 @@ export class Ansekai {
   readonly plugins: Plugins;
   readonly storage: Storage;
   readonly cache: Cache;
+  readonly content: Content;
   readonly rooms: Rooms;
   private readonly connection: Connection;
 
@@ -91,6 +93,7 @@ export class Ansekai {
     this.plugins = new Plugins(this.auth);
     this.storage = new Storage(http, this.auth, this.connection);
     this.cache = new Cache(this.auth);
+    this.content = new Content(http);
     this.rooms = new Rooms(http, this.auth);
   }
 

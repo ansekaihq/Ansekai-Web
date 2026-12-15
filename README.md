@@ -134,6 +134,30 @@ const leader = await ansekai.cache.get("leader", { shared: true });
 
 A full cache throws `cache_full`. Plugins and loops reach it as `ansekai.cache` with the same calls, `{ player = id }` in the options or a player id as the last argument of `get` and `delete` names a key of a player.
 
+## Content
+
+Texts in every language and remote config, written and published on the Content page of the panel. The game loads them once at start, the device keeps the last version: a start with nothing new is one small request, a start offline uses what it kept.
+
+```ts
+await ansekai.content.load(); // The language of the browser, or load("tr")
+
+title.textContent = ansekai.content.text("menu.play");
+price.textContent = ansekai.content.text("shop.buy", { price: 120 });
+
+const gems = ansekai.content.config("shop.gems", 100);
+const winter = ansekai.content.config("event.winter", false);
+```
+
+| Call | Does |
+| --- | --- |
+| `content.load(language)` | Gets the live version in that language: the same one, then its base like `tr` for `tr-TR`, then the default language of the game. `false` when the game published nothing and has nothing kept |
+| `content.text(key, params, fallback)` | A text, `{name}` in it takes `params.name`. A missing key gives `fallback`, or the key itself |
+| `content.has(key)` | Whether the version has the text |
+| `content.config(key, fallback)` | A value of remote config, `fallback` when it is missing or of another type |
+| `content.language`, `content.version` | What was loaded |
+
+A text missing in a language already holds the one of the default language. Nothing needs a signed in player.
+
 ## Rooms
 
 A room runs the Luau of a template on the server for a match, a lobby or a world, players join it and talk to its code. Matching puts waiting players into rooms, server code opens rooms with `ansekai.rooms.create` and sends players to them:

@@ -26,6 +26,7 @@ const messages: Record<string, string> = {
   not_your_data: "Only the player of this data can change it.",
   invalid_path: "Use parts of letters, digits and _ - . : between slashes.",
   path_not_found: "This path has no value.",
+  no_content: "This game has published no content yet.",
   read_only_path: "Game clients can't change this path.",
   too_many_paths: "This game has too many paths.",
   too_many_subscriptions: "A connection can listen to 32 paths at most.",
