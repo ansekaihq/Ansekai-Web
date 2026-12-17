@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- CI: the workflows only read by default, a job that publishes asks for more itself, and no checkout leaves its token for the steps after it, so a script of a dependency can't take it.
 - The README lists `content.texts` and `content.configs`.
 
 ## 1.2.0

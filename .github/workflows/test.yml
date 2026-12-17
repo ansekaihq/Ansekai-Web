@@ -10,6 +10,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Read only, a job that writes asks for it on its own
+permissions:
+  contents: read
+
 jobs:
   test:
     name: Node ${{ matrix.node }}
@@ -21,6 +25,8 @@ jobs:
         node: [22, 24, 26]
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v7
         with:
@@ -40,6 +46,8 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       # Node 24 has npm 11, the first that publishes as a trusted publisher of npmjs.com without a token
       - uses: actions/setup-node@v7
