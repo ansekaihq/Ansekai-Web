@@ -17,6 +17,7 @@ type Waiting = { resolve: (body: unknown) => void; reject: (error: AnsekaiError)
 export type WebTransportPipe = {
   say(type: string, data?: unknown): Promise<unknown>;
   input(data: unknown): void;
+  raw(bytes: Uint8Array<ArrayBuffer>): void; // The moves of synced objects, as datagrams
   pong(time: number): void;
   ack(seq: number): void;
   close(): void;
@@ -225,6 +226,7 @@ export async function openWebTransport(url: string, info: WebTransportInfo, even
       });
     },
     input: (data) => onDatagram(new WireWriter().byte(packets.input).value(data).bytes()),
+    raw: (bytes) => onDatagram(bytes),
     pong: (time) => onDatagram(new WireWriter().byte(packets.pong).f64(time).bytes()),
     ack: (seq) => onDatagram(new WireWriter().byte(packets.ack).varint(seq).bytes()),
     close() {

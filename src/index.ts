@@ -1,7 +1,22 @@
 export { Auth, type Player } from "./auth.js";
 export { Cache, type CacheEntry, type CacheTier } from "./cache.js";
 export { Content } from "./content.js";
-export { Room, Rooms, type MatchOptions, type RoomClosed, type RoomConnection, type RoomFormat, type RoomInfo, type RoomRegion, type StateChange } from "./rooms.js";
+export {
+  Room,
+  Rooms,
+  type MatchOptions,
+  type RoomClosed,
+  type RoomConnection,
+  type RoomFormat,
+  type RoomInfo,
+  type RoomRegion,
+  type Rotation,
+  type StateChange,
+  type SyncAuthority,
+  type SyncOptions,
+  type SyncPose,
+  type SyncSpawned,
+} from "./rooms.js";
 export { Vector3 } from "./wire.js";
 export type { WebTransportInfo } from "./webtransport.js";
 export { Ansekai, createClient, type ClientOptions } from "./client.js";

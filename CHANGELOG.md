@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Synced objects: `room.syncSpawn`, `room.syncMove` every frame, `room.syncSample` to draw others between their snapshots and `room.syncDespawn`, with the events `syncSpawned`, `syncDespawned`, `syncCorrected` and `syncAuthority` for an object of the world this player holds after a touch. Over a WebSocket, WebTransport, TCP or UDP in the binary format; a lost spawn comes with the list, a lost despawn with a full snapshot.
 - CI: the workflows only read by default, a job that publishes asks for more itself, and no checkout leaves its token for the steps after it, so a script of a dependency can't take it.
 - The README lists `content.texts` and `content.configs`.
 

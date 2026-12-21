@@ -191,6 +191,24 @@ A room can run on a server of another region than the game, `rooms.join` connect
 
 The template picks the connection like the settings of a module: WebSocket, TCP or UDP with its delivery, encryption and key exchange. Node takes TCP or UDP when the template asks for it, a browser always joins with a WebSocket. `room.protocol` tells which one a room uses.
 
+### Synced objects
+
+An object this player moves, like its character, is the same in every client of the room. In a room whose template has a world the server checks every move against it and takes back a way through a wall, a place inside one, too much speed or a jump. Places are y up, right handed and in meters.
+
+```ts
+const hero = await room.syncSpawn({ prefab: "Hero", shape: { center: new Vector3(0, 0.9, 0) }, maxSpeed: 6 });
+
+room.on("syncCorrected", (correction) => player.position.copy(correction.position)); // The room put it back
+room.on("syncSpawned", (object) => scene.add(make(object.prefab, object.object))); // An object of another player or of the world
+
+// Every frame, even when it stands still
+room.syncMove(hero, new Vector3(x, y, z), [0, 0, 0, 1]);
+
+const other = room.syncSample(object); // Where it was at renderTime(), between two snapshots
+```
+
+An object of the world, like a ball, comes with its `key` and the authority `"server"`. A player whose object touches it holds it for a while: `syncAuthority` names this player, it moves the ball with `syncMove` until the next `syncAuthority` gives it back. Synced objects need the binary format, the default of `rooms.join`.
+
 ## Errors
 
 Everything throws `AnsekaiError` with `code`, `status`, `retryAfter` in seconds and a `message` for people.

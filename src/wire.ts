@@ -17,6 +17,8 @@ export const packets = {
   event: 0x92,
   state: 0x93,
   ping: 0x94,
+  move: 0x85, // Where a synced object of this player is, every frame
+  sync: 0x95, // A snapshot of the synced objects of others
 } as const;
 
 // A vector of the room, ansekai.room.state and messages carry it in twelve bytes, Luau sees a vector
