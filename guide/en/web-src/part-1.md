@@ -1,0 +1,773 @@
+# web-src — part 1: package.json and the first 17 source files (auth to timeline)
+
+## What this part is
+
+This is the first half of the source of `@ansekai/web`, the JavaScript/TypeScript SDK (a SDK is a library you put into your game so it can talk to a server). It lives in the repo `Ansekai-Web` under `SDKs/web`. **Ansekai** is the game backend: a server that gives a game player accounts, saved data, files, a shared live database, rooms for matches, server-side scripts and more. **Tsunagi** is the io_uring network engine under the server. **Main** is the main server of a network, a **node** is another server of the same network, and a game's **home** is the one server where that game lives for life. A **room** is a live match that runs on a server; its code is Luau (a small scripting language) and is called a **plugin** when it is a server function a game can call. A **module** is one feature area of the server (auth, data, cache, storage, realtime, plugins, rooms). A **link** is a TCP or UDP connection that uses the **Self protocol**, Ansekai's own sealed packet format, which only Node can open because a browser has no raw TCP or UDP sockets.
+
+This part holds `package.json`, the entry client (`client.ts`), every feature module (`auth.ts`, `data.ts`, `cache.ts`, `content.ts`, `files.ts`, `plugins.ts`, `realtime.ts`, `rooms.ts`), the HTTP helper (`http.ts`), the errors (`errors.ts`), the session storage (`storage.ts`), the Node-only link (`link.ts`) and its empty browser twin (`link-browser.ts`), the public exports (`index.ts`) and the small interpolation helper (`timeline.ts`). The files `transport.ts`, `websocket.ts`, `webtransport.ts` and `wire.ts` are not in this part; they are imported here and described in part 2. Where this part needs them I say what they give and mark details as "(see part 2)".
+
+The SDK is built so that you call plain async methods (`client.auth.login(...)`) and the SDK picks the best road to the server: HTTP, WebSocket, WebTransport, TCP or UDP. The server tells the client which road each module wants through response headers.
+
+## How it works from start to finish
+
+```
+new Ansekai({url, gameKey})            client.ts
+   |- picks SessionStorage             storage.ts (localStorage or memory)
+   |- builds HttpOptions               http.ts
+   |- builds Connection(httpTransport, open, reachable)   (transport.ts, part 2)
+   |- Auth, Data, Realtime, Plugins, Storage, Cache, Content, Rooms
+ 
+client.auth.login(...)
+   -> Connection.send({method:"auth.login"})  -> HTTP request()  -> http.ts
+        -> locate(): ask /api/network/home once, remember home
+        -> fetch POST, headers X-Ansekai-Key / Authorization
+        -> reads X-Ansekai-Protocol etc. to learn the best road
+   <- {token, player, expiresAt}  Auth saves it in SessionStorage
+
+client.data.set(...)   -> Auth.call("data.set") -> adds token -> Connection.send
+client.realtime.subscribe(path) -> Connection.live("realtime") -> push events
+client.rooms.match(t)  -> HTTP polling /api/rooms/match + /current
+client.rooms.join(id)  -> ticket -> link (Node) | WebTransport | WebSocket -> Room
+```
+
+Order that matters: the client is created, then `auth` signs a player in (modules that need a player read the token from `Auth`), then the other modules call through `Auth.call`. Every HTTP call first awaits `locate`, so the first call finds the game's home server.
+
+## Files
+
+### `package.json` — npm package description
+
+Name `@ansekai/web`, version `1.3.0`, MIT license, `"type": "module"` (ES modules only). `main`/`types`/`exports["."]` point to `dist/index.js` and `dist/index.d.ts`. The `browser` field replaces `./dist/link.js` with `./dist/link-browser.js`, so bundlers never pull `node:` modules into a browser bundle. `sideEffects: false` lets bundlers drop unused code. `files: ["dist"]` means only the build output is published. `engines.node >= 22`. The `jsdelivr` and `unpkg` fields point to `dist/index.js` so CDNs serve the same file. `publishConfig.access` is `public`. Dev dependencies: `@types/node` and `typescript`.
+
+#### Scripts
+- `build`: removes `dist` then runs `tsc`.
+- `test`: `tsc` then `node --test "test/*.test.mjs"`.
+- `prepublishOnly`: build plus tests before `npm publish`.
+- `example`, `isles`, `fps`: build, then run the example servers in `examples/basic-site`, `examples/open-world`, `examples/fps`.
+
+### `src/auth.ts` — sign in, sessions, and the one door every other module calls through
+
+Each game has one `Auth`. It keeps the session (token + player + expiry) in memory and in `SessionStorage` under the key `ansekai.<gameKey>.session`. Other modules never touch the token; they call `Auth.call`.
+
+#### `Player` (type)
+`{ id, email, guest }`. `email` is null for a guest.
+
+#### `Session`, `SignedIn`, `AuthListener` (private types)
+`Session` is `{ token, player, expiresAt }` (`expiresAt` null means it never ends). `SignedIn` is the same shape (what the server answers to a sign in). `AuthListener` is a function that gets the player or null.
+
+#### `Auth` (class)
+Created by `Ansekai` in `client.ts`; also used by `Data`, `Cache`, `Plugins`, `Storage`, `Realtime`, `Rooms`. Fields: `connection`, `storage`, `storageKey`, `listeners` (a Set), `session`, and `restoring` (a promise so the saved session is read only once).
+
+#### `Auth.constructor(connection, gameKey, storage)`
+Stores the three and builds the storage key. No network.
+
+#### `Auth.register(email, password)`
+Sends `auth.register`, then `start`. Returns the `Player`. The server can refuse with `invalid_email`, `invalid_password`, `email_taken`, `method_disabled`.
+
+#### `Auth.login(email, password)`
+Sends `auth.login`. Wrong data gives `invalid_credentials`.
+
+#### `Auth.guest()`
+Sends `auth.guest`, a player with no account. The game must allow guests (`method_disabled` if not). Saved like any session.
+
+#### `Auth.google(idToken)`
+Sends `auth.google` with a Google Identity Services token. A new Google account becomes a player; a player who already registered that email gets it.
+
+#### `Auth.upgrade(email, password)`
+Calls `auth.upgrade` (needs a session) and then `keep`. A guest becomes a full account and keeps its id and saved data.
+
+#### `Auth.upgradeGoogle(idToken)`
+Same but with a Google token.
+
+#### `Auth.keep(answer)` (private)
+Replaces the player inside the current session, writes it to storage, announces to listeners. If there is no session it just returns the player.
+
+#### `Auth.logout()`
+Waits for restore, remembers the token, runs `finish` (forgets locally first) and then tells the server `auth.logout`. The player is gone locally even if the server cannot be reached (but then the send throws after the local clean-up).
+
+#### `Auth.me()`
+Asks `auth.me` and returns the player or null. On `not_signed_in` or `token_expired` it calls `finish`; `not_signed_in` returns null, `token_expired` is rethrown once. Other errors are rethrown.
+
+#### `Auth.currentPlayer` (getter)
+The player without asking the server. It is null until a saved session has been read (call `token()`/`onChange` first).
+
+#### `Auth.expiresAt` (getter)
+A `Date` or null.
+
+#### `Auth.token()`
+Waits for `restore`, returns the token or null. Used by `Storage`, `Rooms`, and `Auth.call`.
+
+#### `Auth.call(method, params, needsPlayer = true, road = {})`
+The door for other modules. Gets the token; if there is none and `needsPlayer`, throws `not_signed_in`. Then `connection.send({method, params, token, ...road})`. `road` is `lane`/`onLane`, used by `Plugins`. If the server answers `not_signed_in` or `token_expired`, `finish` runs so the session is gone everywhere, then the error is rethrown. Callers: all modules. Modules pass `needsPlayer=false` for calls a guest-less client may make (realtime reads, storage info/url, plugins).
+
+#### `Auth.onChange(listener)`
+Adds the listener, and after `restore` calls it once with the current player. Returns a function that removes it. Used by `Realtime` (to refresh subscriptions on sign in/out).
+
+#### `Auth.start(session)` (private)
+Waits for restore (so an old saved session does not overwrite the new one later), sets the session, saves JSON to storage, announces.
+
+#### `Auth.finish()` (private)
+Clears session, removes the storage key, announces.
+
+#### `Auth.announce()` (private)
+Calls every listener with `currentPlayer`.
+
+#### `Auth.restore()` (private)
+Runs once (the `??=` caches the promise). Reads the saved JSON; broken JSON is removed. It does not check the expiry date; the server decides.
+
+### `src/cache.ts` — fast key/value cache of the game
+
+Nothing here survives a server restart; keep important data in Player Data.
+
+#### `CacheTier` (type)
+`"memory"` or `"disk"`. Memory is fastest; disk keeps more and counts against the cloud saves.
+
+#### `CacheEntry<Value>` (type)
+`{ key, value, tier, expiresAt }`; `expiresAt` null means it stays until the cache needs room.
+
+#### `Target`, `Options` (private types)
+`Target = { shared?: boolean }`: a game-wide key that server code writes and players only read. `Options = { tier?, ttl? }`; `ttl` is seconds, up to 30 days (limit enforced by the server).
+
+#### `Cache` (class)
+Holds `Auth`. Created in `client.ts`.
+
+#### `Cache.get(key, options)`
+Calls `cache.get`. `key_not_found` becomes `null`.
+
+#### `Cache.set(key, value, options)`
+Calls `cache.set`, returns the entry. Value must be JSON.
+
+#### `Cache.setIfAbsent(key, value, options)`
+Calls `cache.set` with `onlyIfAbsent: true`. Returns true if written, false on `key_exists`. Good for "first one wins" locks.
+
+#### `Cache.delete(key)`
+Calls `cache.delete`. `key_not_found` gives false.
+
+#### `Cache.increment(key, by = 1, options)`
+Calls `cache.increment`. A missing key starts at 0; the options matter only for a new key.
+
+#### `Cache.entry(method, params)` (private)
+Calls through `Auth.call` and unwraps `answer.entry`.
+
+### `src/client.ts` — the `Ansekai` object, where everything is wired
+
+#### `ClientOptions` (type)
+`url` (your server), `gameKey` (from the SDK page of the panel), optional `storage`, `timeoutMs`, `fetch`.
+
+#### `defaultTimeoutMs`
+10000.
+
+#### `Ansekai` (class)
+Public fields: `auth`, `data`, `realtime`, `plugins`, `storage`, `cache`, `content`, `rooms`; private `connection`.
+
+#### `Ansekai.constructor(options)`
+1. Throws `invalid_key` if `url` or `gameKey` is empty.
+2. Chooses storage: given one, else `browserStorage()` if `localStorage` exists, else `memoryStorage()`.
+3. Removes trailing slashes from the url. Builds `HttpOptions` (`url` and `origin` both the given address, timeout, fetch bound to `globalThis`, storage).
+4. Detects Node (`process.versions.node`).
+5. Defines `open(protocol, module)`: awaits `locate`; for `"websocket"` calls `openSocket` (websocket.ts); for `"webtransport"` calls `openModules` and, if it fails, removes `webtransport` from `reachable` so it is never tried again by this client, then rethrows; otherwise it lazily imports `./link.js` (the `webpackIgnore`/`vite-ignore` comments keep bundlers from following it) and calls `openLink`.
+6. Builds `reachable`: `websocket` if `WebSocket` exists; `webtransport` if available; `tcp` and `udp` in Node only.
+7. Builds `Connection(httpTransport(http), open, reachable)` and every module.
+Side effects: none on the network until a call is made.
+
+#### `Ansekai.protocol`, `preferredProtocol` (getters)
+The connection `auth` uses now / asked for. They call `protocolOf("auth")` and `preferredProtocolOf("auth")`.
+
+#### `Ansekai.protocolOf(module)`, `preferredProtocolOf(module)`
+Same for any module; each module has its own connection. They ask `Connection`.
+
+#### `Ansekai.close()`
+Closes `realtime`, `storage` file session, and the connection. Call it so Node can exit.
+
+#### `createClient(options)`
+Same as `new Ansekai(options)`.
+
+### `src/content.ts` — texts in many languages and remote config
+
+Published by the panel. The device remembers the last version with its ETag (a version tag from the server), so a start with nothing new is one small request and a start offline works.
+
+#### `Bundle`, `Kept` (private types)
+`Bundle = { version, language, texts, config }`. `Kept = { etag, bundle }`.
+
+#### `Content` (class)
+Holds `http` and the current `bundle`.
+
+#### `Content.language`, `Content.version` (getters)
+Language of the loaded texts (empty before load) and live version (0 before load).
+
+#### `Content.load(language = navigator.language)`
+Reads the saved copy from storage key `ansekai.content.<gameKey>.<language>`, uses it, then calls `fetch` with its etag. A new answer replaces the bundle and is saved. Errors `network_error`, `timeout` and `no_content` are swallowed: with `no_content` the bundle and saved copy are removed (the server has nothing published). Any other error is thrown. Returns true if there is a bundle after all that, false means "show your own texts".
+
+#### `Content.text(key, params = {}, fallback?)`
+Returns the text, else `fallback`, else the key itself. `{name}` is replaced from `params`; an unknown `{name}` stays as is.
+Example: text `"Hello {name}"` with `{name:"Ada"}` gives `Hello Ada`.
+
+#### `Content.has(key)`
+True if the loaded version has that text.
+
+#### `Content.config(key, fallback)`
+Returns the value if it exists and has the same type as `fallback` (a null fallback accepts any type); otherwise `fallback`.
+
+#### `Content.texts`, `Content.configs` (getters)
+All texts / all config values (empty objects before load).
+
+#### `Content.read(text)` (private)
+Parses the saved JSON; returns it only if it has an etag and a bundle with texts, else null (also on parse errors).
+
+#### `Content.fetch(language, etag, retried = false)` (private)
+`locate`, then GET `/api/content?language=...` with header `X-Ansekai-Key` and `If-None-Match` when it has an etag, `cache: "no-store"`, a timeout. Network failure becomes `timeout` or `network_error`. 304 returns null. On 421 with a `home` field it calls `moveHome` and retries once. Not ok gives `AnsekaiError(body.error ?? "server_error", status)`. Success returns `{etag, bundle}` with the weak-prefix `W/` and quotes removed from the ETag header.
+
+### `src/data.ts` — Player Data, private per-player key/value store
+
+#### `DataAccess` (type)
+`"private" | "public" | "server"`. Another player can read only public keys; `server` keys only the server can write.
+
+#### `DataEntry<Value>` (type)
+`{ key, value, version, updatedAt, access }`; `version` goes up on every write.
+
+#### `Target`, `Check` (private types)
+`Target = { playerId? }` reads another player. `Check = { version? }` refuses the write if the key changed; zero means "must not exist". Failure gives `version_conflict`.
+
+#### `Data` (class)
+Holds `Auth`.
+
+#### `Data.get(key, options)`
+`data.get`; `key_not_found` gives null.
+
+#### `Data.list(options)`
+`data.list`, returns the entries.
+
+#### `Data.set(key, value, options)`
+`data.set`. Limits are in the error messages: 12 KB per value, 100 keys per player, key names 1 to 128 characters.
+
+#### `Data.delete(key, options)`
+`data.delete`; throws `key_not_found` if absent.
+
+#### `Data.increment(key, by = 1)`
+`data.increment`; a missing key starts from 0; `not_a_number` if the value is not a number.
+
+#### `Data.entry(method, params)` (private)
+Calls through `Auth.call`, unwraps `entry`.
+
+### `src/errors.ts` — every error the SDK throws
+
+#### `messages` (constant)
+A map from error code to a human sentence (for example `invalid_key`, `email_taken`, `token_expired`, `rate_limited`, `busy`, `version_conflict`, `file_not_found`, `link_expired`, `network_error`, `timeout`). A code that is not listed gets `The server said <code>.` Not every code the server can send is in the map; rooms codes such as `room_not_found` use the fallback sentence. Note: the code `unsupported_encryption` thrown in `link.ts` is also not in the map.
+
+#### `AnsekaiError` (class, extends `Error`)
+Fields: `code` (for programs), `status` (HTTP status, 0 if none), `retryAfter` (seconds, 0 if none), and optional `protocol`, `browser`, `lane` (hints the server may attach to a refused call: the connection the module wants, what a browser takes for TCP/UDP, a road of its own). `name` is `"AnsekaiError"`. The `message` is for people. Thrown by every module; check `error.code`.
+
+### `src/files.ts` — the `Storage` module (cloud files)
+
+Files have an id for life. The bytes travel on the road the server names for files: a WebSocket of their own, a WebTransport stream, or plain HTTP.
+
+#### `FileAccess` (type)
+`"private" | "players" | "public"`.
+
+#### `StoredFile`, `StoredFolder`, `FilePage` (types)
+`StoredFile` has id, name, contentType, size, etag (SHA-256 of the bytes), access, folder (like `avatars/2026`), ownerId (null for a file of the panel or a plugin), createdAt, updatedAt. `StoredFolder` has name, path, files (at any depth) and bytes. `FilePage` has files, folders (only on the first page) and `next` (pass as `after`).
+
+#### `FileBody` (type)
+`Blob | ArrayBuffer | ArrayBufferView | string`.
+
+#### `UploadOptions`, `ReplaceOptions`, `Transfer` (private types)
+`Transfer = { signal? }`: bytes take as long as they take, only an `AbortSignal` stops them (error `aborted`).
+
+#### `Storage` (class)
+Fields: `http`, `auth`, `connection`, `files` (a cached WebTransport session for files), `noWebTransport` (set when QUIC failed once).
+
+#### `Storage.upload(body, options)`
+Builds the query (`name`, optional `access`, `folder`) and calls `send`. Needs a signed in player. Returns the `StoredFile`. Errors include `file_too_large`, `too_many_files`, `uploads_disabled`, `invalid_file_name`.
+
+#### `Storage.replace(id, body, options)`
+Same id, new bytes (`name` defaults to an empty string if not given); links and saved ids keep working. Only the owner (`not_your_file` otherwise).
+
+#### `Storage.download(id, options)`
+First tries `overRoad` with a `download` head (token is optional). If that returns null, HTTP GET `/api/storage/file?id=...`, with a `Range: bytes=a-b` header when `range` is given. Returns a `Uint8Array`.
+
+#### `Storage.text(id, options)`
+`download` then UTF-8 decode.
+
+#### `Storage.info(id)`
+`storage.info`, no player needed; `file_not_found` gives null.
+
+#### `Storage.list(options)`
+`storage.list`: `folder`, `playerId`, `after`, `limit`. Newest first. Without `folder`, every folder counts.
+
+#### `Storage.update(id, changes)`
+`storage.update`: rename, change access, move folder.
+
+#### `Storage.move(id, folder)`
+`update(id, {folder})`.
+
+#### `Storage.delete(id)`
+`storage.delete`. The id never returns.
+
+#### `Storage.url(id, options)`
+`storage.url`: a link that works without a key until it expires (`expiresIn` from 1 second to 7 days). Returns the server url plus the path. Good for `<img>`.
+
+#### `Storage.publicUrl(id)`
+No network: builds the link `/api/storage/file?id=...&key=<gameKey>` for a public file. Never expires.
+
+#### `Storage.overRoad(head, body, signal)` (private)
+Asks `connection.transportOf("storage")` and `fileRoadOf("storage")`. Builds a list of attempts: the lane's own `file` function if it is WebTransport; else a separate WebTransport session via `session()` (when allowed); then the WebSocket `moveFile`. Each failure that is not `aborted` and has status 0 moves to the next attempt; a server answer (status not 0) or abort is thrown. A reply with an error status becomes an error via `fileError`. Returns null when HTTP must take it.
+
+#### `Storage.session()` (private)
+Opens (once) a WebTransport session for files only with `openModules(http, "storage")`. A lost session clears the cache so it opens again next time. A failure sets `noWebTransport = true` so files use the WebSocket from then on.
+
+#### `Storage.close()`
+Closes that session.
+
+#### `Storage.send(query, body, contentType, signal, fields)` (private)
+Builds headers, picks the content type (given, else text/plain for strings, else the Blob type, else octet-stream), requires a token (`not_signed_in`), makes a Blob, builds an `upload` head with size and the defined fields, tries `overRoad`, and falls back to HTTP POST `/api/storage/upload`.
+
+#### `Storage.headers()` (private)
+`X-Ansekai-Key` and, if signed in, `Authorization: Bearer`.
+
+#### `Storage.fetch(path, init, retried)` (private)
+`locate`, fetch. A failure is `aborted` (AbortError) or `network_error`. Reads `X-Ansekai-Files` (`setFileRoad`) and `X-Ansekai-Protocol`/`X-Ansekai-Browser` (`hint`). On 421 with a `home` it moves home and retries once, unless the body is a stream (it cannot be sent twice). Not ok becomes `AnsekaiError`.
+
+### `src/http.ts` — HTTP plumbing, home lookup and retries
+
+#### `HttpOptions` (type)
+`url` (current server; the home once known), `origin` (address the game was given), `gameKey`, `timeoutMs`, `fetch`, optional `storage`, optional `located` (the promise of the lookup).
+
+#### `homeKey(options)` (private)
+`ansekai.home.<gameKey>`.
+
+#### `locate(options)`
+Runs once per options object. Uses the remembered home from storage if present; otherwise GET `<origin>/api/network/home` and, if it answers a `home`, calls `moveHome`. Any failure is ignored: a server from before networks, or a down server, keeps the given address. Called before every HTTP call.
+
+#### `moveHome(options, home)`
+Sets `options.url` (trailing slashes cut) and remembers it in storage. Called when the server answers 421 with a `home`.
+
+#### `forgetHome(options)` (private)
+If the url is not the origin, removes the remembered home, goes back to the origin, resets `located` and locates again. Returns true if it did. A remembered home that does not answer may be a stale note.
+
+#### `maxBusyTries`
+3.
+
+#### `wait(ms)` (private)
+A promise that resolves after a timer.
+
+#### `RequestOptions` (private type)
+`{ method: "GET"|"POST", token?, body? }`.
+
+#### `browserModes(value)`
+Keeps only `"webtransport"` and `"websocket"` from a list; undefined if not an array or nothing is left. Used by `files.ts` and `request`.
+
+#### `request(options, path, call, onProtocol?, onLane?, onFiles?, retried = false, busyTries = 0)`
+The single door for HTTP. Steps: `locate`; headers `X-Ansekai-Key`, JSON content type if there is a body, bearer token; fetch with timeout. On a thrown fetch error: if not yet retried and `forgetHome` says it forgot, retry once; else `timeout` or `network_error`. Reads headers: `X-Ansekai-Protocol` (calls `onProtocol` if one of websocket/webtransport/tcp/udp, with `X-Ansekai-Browser`), `X-Ansekai-Lane`, `X-Ansekai-Files`. Parses the JSON body (null on failure). 421 with `home`: `moveHome` and retry once. 503 with error `busy`: wait the `retryAfter` (or 1 second) times a random 0.5 to 1.5, then retry, up to 3 times (the random spread keeps a crowd from coming back all together). `retryAfter` is `body.retryAfter`, else the `Retry-After` header as a number, else 0. Not ok: throws `AnsekaiError(body.error ?? "server_error", status, retryAfter)`. Otherwise returns the body. Callers: `httpTransport` (part 2), `Rooms.call`, `link.ts openSession`.
+
+### `src/index.ts` — public exports
+
+Re-exports: `Auth`, `Player`; `Cache` and types; `Content`; `Room`, `Rooms` and room types (`MatchOptions`, `RoomClosed`, `RoomConnection`, `RoomFormat`, `RoomInfo`, `RoomRegion`, `Rotation`, `StateChange`, `SyncAuthority`, `SyncOptions`, `SyncPose`, `SyncSpawned`); `Vector3` (wire.ts); `WebTransportInfo` type; `Ansekai`, `createClient`, `ClientOptions`; `Data` and types; `AnsekaiError`; `Timeline`, `lerp`, `Moment`; `Storage` and file types; `Plugins`; `Realtime` and its types; `browserStorage`, `memoryStorage`, `SessionStorage`; the `Protocol` type. Anything not listed (like `Connection`, `request`, `locate`) is internal.
+
+### `src/link-browser.ts` — empty stand-in for `link.ts` in browsers
+
+Chosen by the `browser` field of `package.json`. A browser has no TCP/UDP, so it is never really called; it keeps `node:` modules out of bundles.
+
+#### `openLink(_http, _protocol, _module)`
+Rejects with `AnsekaiError("wrong_connection")`.
+
+#### `linkCipher(_encryption)`
+Returns false (no cipher is spoken).
+
+#### `openSession(_http, _protocol, _path, _body)`
+Rejects with `wrong_connection`.
+
+### `src/link.ts` — Node-only Self protocol over TCP and UDP
+
+Each packet is sealed (encrypted and authenticated) with a key the server handed out over TLS (HTTPS). Only Node loads this file (a dynamic import in `client.ts` and `rooms.ts`).
+
+#### `Session` (private type)
+`{ sessionId (hex), key (hex), encryption, tcpPort, udpPort }`, the answer of the session route.
+
+#### Constants
+`headerSize` 25 (packet header), `tagSize` 16 (auth tag), `requestKind` 1, `responseKind` 2, `pushKind` 3, `resendMs` 250 (UDP resend interval).
+
+#### `ciphers` (constant)
+Names the four ciphers: `chacha20_poly1305` (key 32), `aes_256_gcm` (32), `aes_128_gcm` (16), `aria_256_gcm` (32). Mapped to Node cipher names.
+
+#### `Pending` (private type)
+An open call: `resolve`, optional `raw` (for the binary room format), `reject`, `timer`, optional `resend` interval.
+
+#### `Sealer` (class)
+Encrypts and decrypts packets for one session.
+
+#### `Sealer.constructor(session)`
+Looks up the cipher (throws `unsupported_encryption` if unknown), turns the id and key from hex, cuts the key to the cipher size. Keeps a counter (BigInt).
+
+#### `Sealer.seal(id, text)`
+Header: byte 1 (version), 16 byte session id, 8 byte counter (increments each packet). Nonce is 4 zero bytes plus the counter. The message is the request kind, the call id (4 bytes) and the payload; the header is authenticated data (AAD). Output: header, ciphertext, tag.
+
+#### `Sealer.open(packet)`
+Too short gives null. Uses nonce with first byte 1 (so the two directions never share a nonce, server packets use 1 in the first nonce byte while client ones use 0). Checks the tag; any failure gives null (silently dropped). Returns `{kind, id, body}`.
+
+#### `LinkTransport` (abstract class, implements `Transport`)
+Common part of TCP and UDP. Has `pending` (map by call id), `events`, a counter `nextId` from 1.
+
+#### `LinkTransport.constructor(session, timeoutMs)`
+Builds the `Sealer` and keeps the per-call timeout (the HTTP `timeoutMs` of the client).
+
+#### `LinkTransport.write`, `shut` (abstract)
+Provided by the subclasses: send a packet, close the socket.
+
+#### `LinkTransport.resends`
+False by default; UDP sets it true (UDP can lose a message, TCP cannot).
+
+#### `LinkTransport.listen(events)`
+Sets who gets pushes and the lost event.
+
+#### `LinkTransport.send(call)`
+JSON `{method, params, token}` goes as a request; returns a promise of `Answer`.
+
+#### `LinkTransport.sendBytes(data)`
+For the binary room format; the reply comes back as bytes.
+
+#### `LinkTransport.request(data, entry)` (private)
+Creates the pending entry with a timeout (`AnsekaiError("timeout")`), for UDP a resend interval that re-seals and writes the same call every 250 ms until it settles (note that each resend seals again with a new counter), then writes the sealed packet.
+
+#### `LinkTransport.take(packet)`
+Opens the packet. A push (kind 3): payload whose first byte is 0x80 or more is binary room data to `pushBytes`, otherwise text to `push`. A response (kind 2) finds the pending entry; unknown id is ignored (a resend can answer twice). Settles with bytes (`raw`) or `toAnswer(text)`.
+
+#### `LinkTransport.settle(id, finish)` (private)
+Clears timers, deletes the entry, runs the finish; does nothing if already settled.
+
+#### `LinkTransport.close()`
+Rejects every pending call with `network_error` and closes the socket.
+
+#### `UdpTransport` (class)
+Constructor `(session, host, timeoutMs)`. Creates a connected UDP socket (udp6 if the host has a colon), listens for messages, ignores errors, `unref`s the socket so it does not keep Node alive. `write` sends and swallows errors (the resend covers the first packet while the socket connects). `shut` closes.
+
+#### `TcpTransport` (class)
+Constructor `(session, host, timeoutMs)`. Connects to the TCP port. Frames are a 4 byte big-endian length and then the packet. `read` collects chunks and cuts complete frames to `take`. `write` prepends the length. A socket close calls `events.lost()`. `shut` destroys the socket. Socket is `unref`ed.
+
+#### `openLink(http, protocol, module)`
+Calls `openSession` with `/api/link/session` and `{module}`. A comment says AES-GCM-SIV and ML-KEM need more than Node 22 has, so those games stay on HTTP.
+
+#### `linkCipher(encryption)`
+True if the cipher is in `ciphers`. `Rooms.join` uses it to decide whether a room can use a link.
+
+#### `openSession(http, protocol, path, body)`
+POSTs to `path` through `request` (so this runs over TLS), reads the host (brackets removed from IPv6), and builds a TCP or UDP transport. Rooms call it with `/api/rooms/link` and a ticket.
+
+### `src/plugins.ts` — call server plugins
+
+#### `Plugins` (class)
+Holds `Auth` and a map `lanes` (plugin function name to lane): a function of a plugin with its own settings keeps to its own connection.
+
+#### `Plugins.call(name, params = {})`
+Calls `plugins.call` with `needsPlayer = false`, passes the remembered lane and an `onLane` callback that stores or clears the lane the server names. Returns `answer.result`. Errors: `rpc_not_found`, `plugin_error`, `plugin_timeout`, `plugin_out_of_memory`.
+
+### `src/realtime.ts` — Realtime Database, values the whole game shares
+
+Paths look like `a/b/c`. You can read, write (only "shared" paths from a client) and subscribe. Subscriptions use a live connection (WebSocket, WebTransport, TCP or UDP) and survive drops.
+
+#### `RealtimeAccess`, `RealtimeNode`, `RealtimeChange` (types)
+Access is `public | players | shared | server`. A node has path, value, version, updatedAt, access. A change has path, value (null if deleted), deleted, revision.
+
+#### `Listener`, `Check`, `Page`, `Snapshot`, `Missed` (private types)
+`Page = {entries, next}`; `Snapshot` is a page with `revision`; `Missed = {revision, reset, changes}`.
+
+#### Constants
+`module = "realtime"`, `pingMs` 20000, `udpPingMs` 5000 (a lost change has no other way to show up, and a router forgets a quiet road), `firstRetryMs` 1000, `lastRetryMs` 30000.
+
+#### `covers(watched, path)`
+True if the path equals the watched one or is under it; the empty path watches everything.
+
+#### `Realtime` (class)
+State: `watches` (path to listeners), `seen` (latest revision per path so a change that arrives twice is shown once), `revision`, `pinger`, `retry`, `retryMs`, `connecting`. It has an object `listener` for the connection: `push` parses a change and delivers it, `lost` reconnects, `moved` refreshes (the connection changed road).
+
+#### `Realtime.constructor(connection, auth)`
+Registers `auth.onChange`: after a sign in or out (what this client may hear changes) it refreshes subscriptions if a ping timer is running.
+
+#### `Realtime.get(path)`
+`realtime.get` (no player needed); `path_not_found` gives null.
+
+#### `Realtime.list(path = "", options)`
+`realtime.list` (no player needed) with `after` and `limit`; returns a page.
+
+#### `Realtime.set(path, value, options)`
+`realtime.set` (needs a signed in player); only shared paths take it from a client (`read_only_path` otherwise). `version` check as in Data.
+
+#### `Realtime.delete(path, options)`
+`realtime.delete` (needs a signed in player); throws `path_not_found` if absent.
+
+#### `Realtime.subscribe(path, listener)`
+Adds the listener and starts the live connection and the watch. Returns an unsubscribe function; when the last listener of a path leaves, `forget(path)` runs. A connection can listen to 32 paths at most (`too_many_subscriptions`). The listener first receives what is there now, then every change.
+
+#### `Realtime.close()`
+Clears watches and seen, stops the ping, retry and releases the connection.
+
+#### `Realtime.start(path)` (private)
+`connect` then `watch`; on failure `reconnect`.
+
+#### `Realtime.connect()` (private)
+Opens the live connection for module `realtime` once at a time. On success resets the retry delay and starts the ping.
+
+#### `Realtime.startPing()` (private)
+One interval (20 s, or 5 s for UDP); `unref`ed so it does not keep Node alive.
+
+#### `Realtime.ping()` (private)
+`realtime.ping` keeps the player's status fresh. If the revision differs from ours, `catchUp`. On `timeout` or `network_error` it drops the live connection; other errors mean the server works and are ignored.
+
+#### `Realtime.catchUp()` (private)
+`realtime.sync` since our revision. If the server says `reset` it refreshes everything; else it delivers the missed changes.
+
+#### `Realtime.refresh()` (private)
+Watches every path again one by one (shows what changed meanwhile).
+
+#### `Realtime.watch(path)` (private)
+`realtime.subscribe`, delivers every entry (paging with `list` and `after`), then, for known paths under the watched one that the server no longer has, delivers a deleted change. Raises `revision`.
+
+#### `Realtime.deliver(change)` (private)
+Ignores a change whose revision is not newer than the one seen. Stores it and calls every listener whose watched path covers it (listeners are copied first so one may unsubscribe inside).
+
+#### `Realtime.forget(path)` (private)
+If nothing is watched anymore, clears and stops; else sends `realtime.unsubscribe` (errors ignored).
+
+#### `Realtime.stop()` (private)
+Clears ping and retry timers and releases the connection.
+
+#### `Realtime.reconnect()` (private)
+Only when there are watches and no retry is waiting. Waits `retryMs` times a random 0.5 to 1 (so clients do not all hit a returning server together), doubles `retryMs` up to 30 s, then connects and refreshes, retrying on failure.
+
+### `src/rooms.ts` — rooms: matching, joining, live play, and synced objects
+
+#### Types
+`RoomInfo` (id, template, region, tickRate, players, maxPlayers, closesIn seconds, url of the server the room runs on (empty if the home), connection). `RoomRegion = {name, probe}` (probe is a server to ping; empty string means the home; null means no probe). `MatchOptions = {region?, signal?}`. `RoomClosed = {reason, result}`. `StateChange = {set, removed, full, time}`. `RoomFormat = "binary" | "json"`. `Rotation` = `[x,y,z,w]`. `SyncOptions` (prefab, data up to 1 KB, shape capsule/sphere/box with radius/height/size/center, maxSpeed, step 0.3, skin 0.08, position, rotation); places are y up, right handed, in meters. `SyncPose`, `SyncSpawned`, `SyncAuthority`. `Events<Message>` lists room events: `message`, `state`, `closed`, `kicked`, `lost`, `syncSpawned`, `syncDespawned`, `syncCorrected`, `syncAuthority`. `RoomConnection = {mode, delivery, encryption, keyExchange}`. `Pipe` is the private line type (protocol, format, `ack?`, `say`, `input`, `raw?`, `pong`, `close`). `PipeEvents = {push, packet, lost}`. `Waiting` holds a pending call.
+
+#### Constants
+`assignedPollMs` 2000, `matchPollMs` 1000, `pingRounds` 3, `webTransportTimeoutMs` 4000 (a network that blocks UDP takes the WebSocket after this), `clockSmoothing` 0.2, `defaultDelay` 0.1 seconds (how far behind the server others are drawn; the server allows a shot this far back), `inNode`.
+
+#### `triple(value)` (private)
+A Vector3 or array to `[x,y,z]` (missing numbers are 0).
+
+#### `pose(data)` (private)
+Builds a `SyncPose` from an event body (arrays to `Vector3`, rotation default `[0,0,0,1]`).
+
+#### `shortest(from, to, amount)` (private)
+Blends two rotations the short way (flips the sign if the dot product is negative) and normalizes.
+
+#### `localSeconds()` (private)
+A clock that never jumps back: `performance.timeOrigin + performance.now()` in seconds.
+
+#### `socketPipe(socket, events)` (private)
+JSON WebSocket line. Each call has an id; the reply `{id, reply:{status, body}}` settles it (status 400 or more gives `AnsekaiError(body.error ?? "room_error", status)`). Messages without a reply go to `events.push`. On close, pending calls fail with `network_error` and `events.lost()`. `say` on a closed socket rejects with `room_not_found`. `input` and `pong` are fire-and-forget through `say`.
+
+#### `readReply(bytes)` (private)
+Reads a binary reply: skips one byte, then varint id, varint status, a value body.
+
+#### `settle(entry, reply)` (private)
+Resolves or rejects a `Waiting` by status.
+
+#### `binarySocketPipe(socket, events)` (private)
+Same WebSocket with binary frames (`binaryType = "arraybuffer"`). Text frames go to `push`; frames that are not a reply go to `events.packet`. Writes call, input, move/raw and pong packets with `WireWriter`. Sends only when the socket is open.
+
+#### `linkPipe(link, events, format)` (private)
+A pipe over a TCP/UDP link. In binary format (and the link supports `sendBytes`) it behaves like the binary pipe, otherwise it uses JSON calls where the type is the method (`{data}` as params). The link's pushes go to `events`.
+
+#### `Room<Message>` (class)
+One room this player is in. Public: `info`, `players` (list of ids), `state` (a Map of what the room code wrote with `ansekai.room.state`). Private: `pipe`, listener sets, `ended`, `me` (function giving own player id), `own` (our synced objects: epoch and seq), `others` (a `Timeline` of snapshots per other object, one second kept), `listedAt`, `fullTime`, `fullSeen`, `offset` (room clock minus local clock), `rtt`, `names` (state key by number, binary sends a key once), `stateSeq`.
+
+#### `Room.constructor(info, me = () => null)`
+Stores the `RoomInfo` and the function that gives this player's id (from `Rooms.join`: `auth.currentPlayer?.id`). `me` is used to tell our own synced objects from others'. No network.
+
+#### `Room.id`, `Room.protocol`, `Room.format` (getters)
+Id, the real connection used (a browser stays on WebSocket), format (default `json` before attach).
+
+#### `Room.serverTime()`
+Local seconds plus the offset (the room's clock, seconds since 1970).
+
+#### `Room.renderTime(delay = 0.1)`
+`serverTime() - delay`. Draw at this time; send it with a shot.
+
+#### `Room.ping` (getter)
+Round trip in seconds, null before measured.
+
+#### `Room.on(name, listener)`
+Adds a listener, returns a remove function.
+
+#### `Room.send(message)`
+Sends `message` (waits for the room to take it); the room code hears `ansekai.on("message")`. A Vector3 can travel in binary format.
+
+#### `Room.input(message)`
+Same without waiting, for inputs every frame; ignored if the room ended.
+
+#### `Room.syncSpawn(options)`
+Binary format only. Calls `sync.spawn` with defaults (capsule 0.4 radius, 1 height, maxSpeed 0 meaning no speed check, step 0.3, skin 0.08, position zero, rotation identity). Stores `{epoch:0, seq:0}` for the returned object number. Other clients hear `syncSpawned`.
+
+#### `Room.syncDespawn(object)`
+`sync.despawn`, forgets it locally.
+
+#### `Room.syncMove(object, position, rotation, velocity)`
+Sends a move packet (object, epoch, incremented seq, server time, 10 floats) without waiting. Returns false if the object is not ours, the room ended, or the pipe has no raw sending (JSON format). After `syncCorrected` put the object where the event says and go on; moves sent before are dropped by the room because the epoch changed.
+
+#### `Room.syncSample(object, time = renderTime())`
+Blends two snapshots around `time` (positions and velocity by lerp, rotation by `shortest`). Null before the first snapshot.
+
+#### `Room.leave()`
+Says `leave` (errors ignored) and ends the room locally.
+
+#### `Room.attach(open)`
+Called by `Rooms.join`. Opens the pipe with event callbacks (`push`, `packet`, `lost`; a loss sets `ended` and fires `lost` once) then says `hello` and stores `players`.
+
+#### `Room.say(type, data)` (private)
+Rejects with `room_not_found` if ended or no pipe.
+
+#### `Room.clock(time, rtt)` (private)
+On a ping from the room, computes `sample = time + rtt/2 - local`; the first sample is taken as is, later ones move the offset by 20 percent (smoothing). Stores rtt and answers `pong` at once so the room can measure the next ping.
+
+#### `Room.changeState(change)` (private)
+A full change clears the Map; removes keys; sets values; fires `state` listeners.
+
+#### `Room.adopt(data)` (private)
+Starts tracking an object of another player or the world. Returns false if it is ours (owner equals me, or in `own`) or already known. Creates a Timeline with the first snapshot.
+
+#### `Room.list()` (private)
+Asks `sync.list` (at most once a second) when a snapshot names an unknown object (its spawn event got lost); adopts and fires `syncSpawned`.
+
+#### `Room.gone(object)` (private)
+Forgets an object and fires `syncDespawned` if it was known.
+
+#### `Room.syncEvent(name, data)` (private)
+Handles `sync.spawned`, `sync.despawned`, `sync.correction` (sets the epoch and fires `syncCorrected` for our object) and `sync.authority` (an owner equal to me moves the object from `others` to `own` with the event's epoch and seq 0; otherwise it goes back to `others`; fires `syncAuthority`). Returns true if handled.
+
+#### `Room.event(name, data, reason, result)` (private)
+Tries sync events first. `room.message` fires `message`; `room.kicked` ends and fires `kicked` (the player can join again); `room.closed` ends and fires `closed` with reason and result.
+
+#### `Room.receivePacket(bytes)` (private)
+Binary packets: `event` (name, value), `sync` snapshots, `ping` (time and rtt, NaN rtt means unknown), and `state`. For state: sequence is checked (a datagram that arrives late has an older seq and is ignored), then full flag, time, new key names (number to name), set values, removed ids; fires `changeState` and acks the seq with `pipe.ack`.
+
+#### `Room.snapshot(reader)` (private)
+Reads time, full flag, total, then objects with 10 floats each into each Timeline. Unknown objects trigger `list()`. When a full snapshot has come completely (all parts seen), objects we draw that were not in it are removed (their despawn was lost).
+
+#### `Room.end()` (private)
+Marks ended and closes the pipe.
+
+#### `Room.receive(text)` (private)
+JSON events: `room.ping`, `room.state`, anything else to `event`.
+
+#### `Rooms` (class)
+Holds `http` and `auth`. Rooms calls use `request` (HTTP) with the player's token.
+
+#### `Rooms.current()`
+The newest open room that code, matching or the player sent this player to; null if none.
+
+#### `Rooms.match(template, options)`
+Region is the given or `nearestRegion()`. Remembers the current room id as `before`, POSTs `/api/rooms/match`, then polls `/api/rooms/current` every second. Returns when a room with another id appears. If the line forgot the player (`waiting` false, after a server restart or a long wait) it matches again. An abort signal rejects with `aborted`. Any error while polling (including `aborted`) cancels the line with `cancel()` and rethrows; an error from the very first `/api/rooms/match` call is thrown without that cancel.
+
+#### `Rooms.cancel()`
+`/api/rooms/cancel`; true if the player was waiting.
+
+#### `Rooms.create(template, options)`
+`/api/rooms/create` with `{template, region?, data?}` (`data` is any JSON handed to the room); only if the template lets players open rooms (`players_cant_open` otherwise). Returns the `RoomInfo`; then join it.
+
+#### `Rooms.list(options)`
+`/api/rooms/list` by template or region.
+
+#### `Rooms.regions()`
+`/api/rooms/regions`, returns regions and the default.
+
+#### `Rooms.nearestRegion()`
+Pings each region's probe (`this.http.url` when the probe is an empty string; skipped when null) and returns the fastest; the default when nothing answers. With fewer than two regions it does no pinging and returns the name of the first region (or the default if the list is empty).
+
+#### `Rooms.join(roomId, options)`
+Format defaults to binary. POST `/api/rooms/join` gives a ticket, server url, room info and WebTransport info. For a room on another server the target options point there (storage undefined). `room.attach` then picks the road: TCP/UDP link in Node if `keyExchange` is `tls` and `linkCipher` accepts the cipher; WebTransport when the mode asks for it, format is binary, info is present and available, with a 4 second timeout (on failure it gets a new ticket because the first was used); otherwise a WebSocket at `/api/socket?ticket=...` with the binary or JSON pipe. Returns the `Room`. The `/api/rooms/join` call itself always goes to the SDK's current server (`this.http`); only the link, WebTransport and WebSocket connections use the room's own server.
+
+#### `Rooms.onAssigned(listener)`
+Polls `current()` every 2 seconds; calls the listener when a new room id shows up. Failed checks are ignored. Returns a stop function.
+
+#### `Rooms.state()` (private)
+`/api/rooms/current`, `{room, waiting}`.
+
+#### `Rooms.call(path, body)` (private)
+`request` POST with the player token.
+
+#### `Rooms.ping(server)` (private)
+One warm-up GET then 3 timed GETs of `/api/network/ping`; the best time in ms; null on any failure.
+
+#### `Rooms.playerToken()` (private)
+Token or throws `not_signed_in`.
+
+### `src/storage.ts` — where the session is saved (not the files module)
+
+#### `SessionStorage` (type)
+`get`, `set`, `remove`; each may be sync or async.
+
+#### `memoryStorage()`
+A Map; lost on restart. Default in Node.
+
+#### `browserStorage()`
+Probes `localStorage` by writing and removing a key. If that fails (private windows can refuse it) returns the memory storage.
+
+### `src/timeline.ts` — smooth drawing between snapshots
+
+#### `Moment<Value>` (type)
+`{ before, after, amount }`.
+
+#### `defaultKept`
+1 second.
+
+#### `Timeline<Value>` (class)
+A list of `{time, value}` kept sorted.
+
+#### `Timeline.constructor(keptSeconds = 1)`
+How long history stays.
+
+#### `Timeline.push(time, value)`
+Inserts in order (an older snapshot is placed in its place), then drops entries older than newest minus the kept time, but always keeps at least 2.
+
+#### `Timeline.at(time)`
+Null when empty. Before the first or after the last, both sides are that one (amount 0 or 1). Otherwise the two around it and the fraction between.
+
+#### `Timeline.latest()`
+Newest value or null.
+
+#### `Timeline.clear()`
+Empties.
+
+#### `lerp(from, to, amount)`
+`from + (to - from) * amount`.
+
+## Settings, constants and limits
+
+| Name | Value | Meaning |
+|---|---|---|
+| `defaultTimeoutMs` (client.ts) | 10000 | HTTP timeout |
+| `maxBusyTries` (http.ts) | 3 | retries on 503 `busy` |
+| `pingMs` / `udpPingMs` (realtime.ts) | 20000 / 5000 | realtime keep-alive |
+| `firstRetryMs` / `lastRetryMs` | 1000 / 30000 | realtime reconnect back-off |
+| `assignedPollMs` | 2000 | `onAssigned` polling |
+| `matchPollMs` | 1000 | `match` polling |
+| `pingRounds` | 3 | timed region pings |
+| `webTransportTimeoutMs` | 4000 | give up on WebTransport |
+| `clockSmoothing` | 0.2 | room clock smoothing |
+| `defaultDelay` | 0.1 s | render delay |
+| `headerSize`/`tagSize` (link.ts) | 25 / 16 | Self packet header/tag |
+| `resendMs` | 250 | UDP resend |
+| Session key | `ansekai.<gameKey>.session` | saved session |
+| Home key | `ansekai.home.<gameKey>` | remembered home |
+| Content key | `ansekai.content.<gameKey>.<language>` | saved content |
+| Limits in messages | value 12 KB, 100 keys, 32 subscriptions, key 1 to 128 chars, link life 1 s to 7 days | enforced by the server |
+
+## Things that bite
+
+- `Auth.currentPlayer` is null until the saved session has been read. Call `await client.auth.token()` or use `onChange` first.
+- A expired session shows up only when the server says so (`token_expired`); `restore` does not check dates.
+- `locate` runs once per client; a wrong first answer is fixed by a 421 or by `forgetHome` after a network failure.
+- `Rooms.join` tickets are single use; that is why the WebTransport fallback asks for a new one.
+- `link.ts` must never be imported statically from code that a browser bundle reaches; keep the dynamic import with the ignore comments.
+- Do not call `Room.syncMove` in the JSON format; it returns false.
+- Unsubscribing the last listener of the last path stops the whole live connection.
+- Error codes missing from the `messages` map give the generic "The server said <code>." text.
+- Timers in realtime and the TCP/UDP link sockets are `unref`ed, so they alone do not keep Node alive. Whether a WebSocket or WebTransport connection keeps Node alive is (unclear: depends on the runtime); call `client.close()` before exit anyway.
+- UDP resends re-seal the same call with new counters; the server must ignore duplicates (unclear: how the server dedups).
+
+## How to change it
+
+1. **Add a new module** (for example `leaderboards`): make `src/leaderboards.ts` with a class that takes `Auth` and calls `auth.call("leaderboards.xxx", params)`; add it as a field and in the constructor of `Ansekai` in `client.ts`; export it from `index.ts`; add error codes to `messages` in `errors.ts`.
+2. **Add an error message**: add the code and sentence to `messages` in `errors.ts`.
+3. **Add a Player Data or Cache method**: add a method to `data.ts` or `cache.ts` that calls `this.entry("data.newmethod", {...})` or `auth.call`, and map expected not-found codes to null as the others do.
+4. **Support a new cipher on links**: add an entry to `ciphers` in `link.ts` with the Node cipher name and key size; `linkCipher` will then accept it. The server side must offer it too.
+5. **Add a room event**: handle the event name in `Room.event` (or `syncEvent` for `sync.*`), add the key to `Events` and to the `listeners` object in `Room`, and export any new type from `index.ts`.
