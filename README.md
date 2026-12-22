@@ -220,3 +220,9 @@ Everything throws `AnsekaiError` with `code`, `status`, `retryAfter` in seconds 
 ## Tests
 
 `npm test` runs without a server. `ANSEKAI_URL` and `ANSEKAI_KEY` add a run against a real one. `test/move.mjs` follows the connection setting of a real game.
+
+## Documentation
+
+- [Guide](guide/README.md), Turkish [guide/README.tr.md](guide/README.tr.md): every module, file and function in plain words, next to the `ARCHITECTURE.md` files
+- [CONTRIBUTING.md](CONTRIBUTING.md), Turkish [CONTRIBUTING.tr.md](CONTRIBUTING.tr.md): how to change the code and send it
+- [Threat model of Ansekai](https://github.com/ansekaihq/Ansekai/blob/main/THREAT_MODEL.md): what is trusted, what is attacked and what stops it
