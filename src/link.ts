@@ -4,7 +4,8 @@ import { connect, type Socket as TcpSocket } from "node:net";
 
 import { AnsekaiError } from "./errors.js";
 import { request, type HttpOptions } from "./http.js";
-import { toAnswer, type Answer, type Call, type LiveEvents, type Transport } from "./transport.js";
+import { readMessage } from "./listeners.js";
+import { maxMessage, toAnswer, type Answer, type Call, type LiveEvents, type Transport } from "./transport.js";
 
 // The Self protocol, only Node loads this file because a browser has no TCP or UDP sockets
 
@@ -22,6 +23,7 @@ const requestKind = 1;
 const responseKind = 2;
 const pushKind = 3;
 const resendMs = 250;
+const packetWindow = 64n; // How far behind the newest packet one that comes late still counts
 
 const ciphers: Record<string, { name: string; keySize: number }> = {
   chacha20_poly1305: { name: "chacha20-poly1305", keySize: 32 },
@@ -43,6 +45,8 @@ class Sealer {
   private readonly key: Buffer;
   private readonly cipher: string;
   private counter = 0n;
+  private newest = 0n; // The highest counter of the server that came
+  private seen = 0n; // One bit for each packet behind it, the newest is the lowest one
 
   constructor(session: Session) {
     const cipher = ciphers[session.encryption];
@@ -76,7 +80,29 @@ class Sealer {
     return Buffer.concat([header, cipher.update(message), cipher.update(text), cipher.final(), cipher.getAuthTag()]);
   }
 
-  // A packet that fails the tag gives nothing
+  // A packet of the server counts once, the ones UDP brings late have the window behind the newest
+  private accept(counter: bigint): boolean {
+    if (counter > this.newest) {
+      const distance = counter - this.newest;
+
+      this.seen = distance >= packetWindow ? 1n : BigInt.asUintN(Number(packetWindow), this.seen << distance) | 1n;
+      this.newest = counter;
+
+      return true;
+    }
+
+    const distance = this.newest - counter;
+
+    if (counter === 0n || distance >= packetWindow || ((this.seen >> distance) & 1n) === 1n) {
+      return false;
+    }
+
+    this.seen |= 1n << distance;
+
+    return true;
+  }
+
+  // A packet that fails the tag or came before gives nothing
   open(packet: Buffer): { kind: number; id: number; body: Buffer } | null {
     if (packet.length < headerSize + tagSize + 5) {
       return null;
@@ -93,6 +119,10 @@ class Sealer {
       cipher.setAuthTag(packet.subarray(packet.length - tagSize));
 
       const message = Buffer.concat([cipher.update(sealed), cipher.final()]);
+
+      if (!this.accept(header.readBigUInt64BE(17))) {
+        return null;
+      }
 
       return { kind: message[0] ?? 0, id: message.readUInt32BE(1), body: message.subarray(5) };
     } catch {
@@ -149,6 +179,10 @@ abstract class LinkTransport implements Transport {
   }
 
   protected take(packet: Buffer) {
+    readMessage(() => this.read(packet));
+  }
+
+  private read(packet: Buffer) {
     const message = this.sealer.open(packet);
 
     if (!message) {
@@ -251,17 +285,22 @@ class TcpTransport extends LinkTransport {
 
     this.socket = connect(session.tcpPort, host);
     // No encoding is set on the socket, so its data is always a Buffer
-    this.socket.on("data", (data) => this.read(data as Buffer));
+    this.socket.on("data", (data) => this.gather(data as Buffer));
     this.socket.on("error", () => {});
     this.socket.on("close", () => this.events?.lost());
     this.socket.unref();
   }
 
-  private read(data: Buffer) {
+  private gather(data: Buffer) {
     this.buffered = Buffer.concat([this.buffered, data]);
 
     while (this.buffered.length >= 4) {
       const size = this.buffered.readUInt32BE(0);
+
+      if (size > maxMessage) {
+        this.shut();
+        return;
+      }
 
       if (this.buffered.length < 4 + size) {
         return;

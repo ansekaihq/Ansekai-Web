@@ -159,7 +159,7 @@ Bir modül için açık bir WebSocket. Her çağrı ve her değişiklik bir JSON
 - `listen(events)`: olay alıcısını ayarlar ya da temizler. `Connection.replace` tarafından çağrılır.
 - `send(call)`: soket açık değilse `network_error` ile reddeder. Aksi halde yeni bir id alır, `timeout` ile reddedip id'yi unutan bir zamanlayıcı başlatır, bekleyen kaydı saklar ve `{id, method, params (ya da {}), token}`'ı JSON olarak gönderir. Bir `Answer` ile çözülür. Not: zaman aşımına uğramış bir çağrıya sonradan yine de cevap gelebilir; id gittiği için cevap yok sayılır.
 - `file(head, body, move)`: bu soketi kullanmaz; `moveFile` çağırır, böylece dosya baytları diğer çağrıların önünde beklemez.
-- `take(text)` (özel): JSON'u ayrıştırır. `event` içeriyorsa bu bir sunucu değişikliğidir: `events`'e iletilir. Aksi halde bekleyen kaydı `id` ile bulur, zamanlayıcıyı temizler ve `toAnswer(JSON.stringify(message.reply))` ile çözer ya da `toAnswer`'ın fırlattığı hatayla reddeder. Bilinmeyen id'ler yok sayılır. Geçersiz JSON mesaj işleyicisinin içinde fırlatır (belirsiz: burada bir koruma yok).
+- `take(text)` (özel): JSON'u ayrıştırır. `event` içeriyorsa bu bir sunucu değişikliğidir: `events`'e iletilir. Aksi halde bekleyen kaydı `id` ile bulur, zamanlayıcıyı temizler ve `toAnswer(JSON.stringify(message.reply))` ile çözer ya da `toAnswer`'ın fırlattığı hatayla reddeder. Bilinmeyen id'ler yok sayılır. Okunamayan bir mesaj atılır (`readMessage`).
 - `failAll()` (özel): bekleyen her çağrıyı `network_error` ile reddeder, zamanlayıcıları ve haritayı temizler.
 - `close()`: hepsini başarısız yapar, soketi kapatır.
 
@@ -169,6 +169,7 @@ Bir modül için açık bir WebSocket. Her çağrı ve her değişiklik bir JSON
 #### `moveFile(http, head, body, move)`
 Bir dosyayı `<ws url>/api/socket/file` adresindeki kendi WebSocket'inde taşır. Protokol: açıldıktan sonra head'i JSON metin olarak gönder, sonra (yükleme için) baytları ikili mesajlar olarak gönder. Sunucu bir JSON metniyle (`status`, `headers`, `body`, `length`), sonra (indirme için) baytları içeren ikili mesajlarla cevap verir. Head girdiğinde ve alınan baytlar `length`'e ulaştığında biter. Ayrıntılar:
 - `binaryType` `arraybuffer`'dır.
+- JSON olmayan bir head `network_error` ile başarısız olur.
 - `finish(error)` bir kez çalışır: abort dinleyicisini kaldırır, soketi kapatır, sonra hatayla ya da cevap yoksa `network_error` ile reddeder; aksi halde alınan parçaları tek bir `Uint8Array`'de birleştirir ve `{...reply, bytes}` ile çözer.
 - Abort: `move.signal` zaten abort edilmişse hemen `aborted` ile başarısız olur; değilse abort'u dinler.
 - Yükleme döngüsü: Blob'u `pieces(body, filePiece)` ile okur; her parçadan önce `socket.bufferedAmount > fileAhead` olduğu sürece (10 ms'lik adımlarla) bekler, böylece yavaş bir ağ belleği doldurmaz; bittiyse durur; `onProgress(sent, body.size)` bildirir. Bir okuma hatası `read_failed` olur.
@@ -211,13 +212,13 @@ Bir hex metnini baytlara çevirir (bayt başına iki karakter). Doğrulama yok: 
 Bir `WebTransport` oturumu oluşturur. `info.certificateHash` ayarlıysa, tarayıcı o sertifikaya güvensin diye `sha-256` algoritmasıyla `serverCertificateHashes` verir; yoksa varsayılan güven. `transport.ready`'yi bir zamanlayıcıyla yarıştırır. Başarısızlıkta oturumu kapatır ve `AnsekaiError("timeout")` ya da `network_error` fırlatır. Zamanlayıcı `finally` içinde temizlenir. `openWebTransport` ve `openModules` tarafından çağrılır.
 
 #### `readPackets(readable, take)`
-Herhangi bir yerinden kesilmiş olabilecek bir bayt akışını okur ve paketlere böler. Her paket `varint length + payload`'dır. Varint'in ilk baytı boyutunu verir (`1 << (first >> 6)`: 1, 2, 4 ya da 8 bayt); uzunluk kalan baytlardan big-endian olarak okunur (üst iki bit maskelenir). Yeterli bayt olunca `take(payload)` çağrılır ve tampon ilerler. Akış bittiğinde ya da fırlattığında (oturum bitti; catch sessizdir) döner. Çağıran, sonu `lost`'a çevirir. Uç durum: 8 baytlık biçim okunur (32 bit taşmasını önlemek için aritmetik çarpma kullanır), ama bu SDK onu hiç yazmaz. Tampon her chunk'ta `concat` ile yeniden kurulur, bu yüzden çok küçük chunk'lar halinde gelen çok büyük paketler kopyalama maliyeti getirir.
+Herhangi bir yerinden kesilmiş olabilecek bir bayt akışını okur ve paketlere böler. Her paket `varint length + payload`'dır. Varint'in ilk baytı boyutunu verir (`1 << (first >> 6)`: 1, 2, 4 ya da 8 bayt); uzunluk kalan baytlardan big-endian olarak okunur (üst iki bit maskelenir). Yeterli bayt olunca `take(payload)` çağrılır ve tampon ilerler. `take`, `readMessage` üzerinden çalışır; okunamayan bir paket tek başına atılır. Akış bittiğinde ya da fırlattığında (oturum bitti; catch sessizdir) ve bir uzunluk `maxMessage`'ın (16 MiB) üstündeyse döner. Çağıran, sonu `lost`'a çevirir. Uç durum: 8 baytlık biçim okunur (32 bit taşmasını önlemek için aritmetik çarpma kullanır), ama bu SDK onu hiç yazmaz. Tampon her chunk'ta `concat` ile yeniden kurulur, bu yüzden çok küçük chunk'lar halinde gelen çok büyük paketler kopyalama maliyeti getirir.
 
 #### `openWebTransport(url, info, events, timeoutMs)`
 Bir oda için oturum açar ve bir `WebTransportPipe` döndürür. Adımlar: `connect`, bir çift yönlü akış (mutlaka ulaşması gerekenler için) ve bir datagram yazıcısı oluşturma. İçinde:
-- `open` bayrağı ve `lost()`: bir kez çalışır; bekleyen tüm çağrıları `network_error` ile reddeder, temizler ve `events.lost()` çağırır.
+- `open` bayrağı ve `lost()`: bir kez çalışır; bekleyen tüm çağrıları `network_error` ile reddeder, temizler, oturumu kapatır ve `events.lost()` çağırır.
 - `take(bytes)`: ilk bayt `packets.reply` değilse `events.packet`'e verilir. Bir cevap `WireReader` ile okunur: tip baytını atla, `varint` id, `varint` status, sonra bir `value` (gövde, null ise `{}`). Bekleyen kaydı id ile bulur ve kaldırır; status 400+ ise `AnsekaiError(body.error ?? "room_error", status)` ile reddeder, değilse gövdeyle çözer.
-- Okuyucular: akış üzerinde bir döngü (`readPackets`) ve gelen datagramlar üzerinde bir döngü; ikisi de `take`'i besler. `transport.closed` de `lost`'u tetikler.
+- Okuyucular: akış üzerinde bir döngü (`readPackets`) ve gelen datagramlar üzerinde bir döngü; ikisi de `take`'i `readMessage` üzerinden besler, yani okunamayan bir paket tek başına atılır. `transport.closed` de `lost`'u tetikler.
 - `onStream(packet)`: akışa `varint length + packet` yazar; bir yazma hatası `lost` çağırır.
 - `onDatagram(packet)`: kapalıysa hiçbir şey yapmaz; `maxDatagram`'dan büyükse akışı kullanır; değilse datagram olarak yazar ve hataları yok sayar (kaybolan bir datagram sorun değildir, sonraki aynı şeyi ya da daha fazlasını söyler).
 Döndürülen boru: `say`, kapalıysa hemen `room_not_found` ile reddeder, değilse akışa bir `packets.call` paketi (tip baytı, varint id, metin `type`, değer `data`) gönderir ve cevabı bekler (burada `say` için zaman aşımı yok; (belirsiz: rooms.ts içindeki çağıran bir tane ekleyebilir)). `input` bir `packets.input` datagram'ı gönderir; `raw` verilen baytları datagram olarak gönderir; `pong` bir f64 zamanla `packets.pong` gönderir; `ack` bir varint sırayla `packets.ack` gönderir; `close` `open=false` yapar ve oturumu kapatır. Çağıran: `rooms.ts`.
@@ -229,10 +230,10 @@ Paylaşılan UTF-8 encoder/decoder ve sunucu URL'sinden onun `WebTransportInfo` 
 `websocket.ts` içindekiyle aynı şekil.
 
 #### `class ModuleTransport` (özel, `Transport`'u uygular)
-WebTransport üzerinden modül yolu: WebSocket'tekiyle aynı JSON çağrıları ve değişiklikleri, tek bir akışta, her mesaj `varint length + UTF-8 JSON` olarak çerçevelenmiş. Constructor oturumu, akış yazıcısını, okunabilir akışı ve zaman aşımını alır; `readPackets`'ı başlatır (her paket metne çözülür ve `take`'e geçirilir) ve akış ya da oturum bittiğinde `lost` çağırır (`open=false` yap, hepsini başarısız yap, olayları haberdar et).
+WebTransport üzerinden modül yolu: WebSocket'tekiyle aynı JSON çağrıları ve değişiklikleri, tek bir akışta, her mesaj `varint length + UTF-8 JSON` olarak çerçevelenmiş. Constructor oturumu, akış yazıcısını, okunabilir akışı ve zaman aşımını alır; `readPackets`'ı başlatır (her paket metne çözülür ve `take`'e geçirilir) ve akış ya da oturum bittiğinde `lost` çağırır (`open=false` yap, hepsini başarısız yap, oturumu kapat, olayları haberdar et).
 - `listen(events)`: WebSocket'tekiyle aynı.
 - `send(call)`: kapalıysa `network_error` ile reddeder; değilse `SocketTransport.send` gibidir ama çerçevelenmiş metni yazar; bir yazma hatası transport'u kapatır.
-- `file(head, body, move)`: bir dosyayı aynı oturumun yeni bir çift yönlü akışında taşır. Oturum kapalıysa `network_error` ile reddeder. Bir sıfır baytı yazar, sonra çerçevelenmiş head'i (`varint length + JSON`), sonra gövde parçalarını (her biri 64 KiB, her birinden sonra `onProgress`), sonra yazma tarafını kapatır. Cevabı okuma: önce çerçevelenmiş bir JSON head (`status`, `headers`, `body`, `length`), sonra akış bitene kadar indirmenin baytları; head ile aynı chunk'ta gelen baytlar saklanır. Abort: dinleyici yazıcıyı ve okuyucuyu iptal eder; ardından bir `aborted` hatası fırlatılır. Head hiç gelmediyse ya da `length`'ten az bayt geldiyse `network_error` fırlatır. QUIC akış denetimi hızı korur, bu yüzden WebSocket'teki gibi bir tampon beklemesi yoktur. Abort dinleyicisi `finally` içinde kaldırılır. `AnsekaiError` olmayan her hata `network_error` olur.
+- `file(head, body, move)`: bir dosyayı aynı oturumun yeni bir çift yönlü akışında taşır. Oturum kapalıysa `network_error` ile reddeder. Bir sıfır baytı yazar, sonra çerçevelenmiş head'i (`varint length + JSON`), sonra gövde parçalarını (her biri 64 KiB, her birinden sonra `onProgress`), sonra yazma tarafını kapatır. Cevabı okuma: önce çerçevelenmiş bir JSON head (`status`, `headers`, `body`, `length`), sonra akış bitene kadar indirmenin baytları; head ile aynı chunk'ta gelen baytlar saklanır. Abort: dinleyici yazıcıyı ve okuyucuyu iptal eder; ardından bir `aborted` hatası fırlatılır. Head hiç gelmediyse, uzunluğu `maxMessage`'ın üstündeyse ya da `length`'ten az bayt geldiyse `network_error` fırlatır. QUIC akış denetimi hızı korur, bu yüzden WebSocket'teki gibi bir tampon beklemesi yoktur. Abort dinleyicisi `finally` içinde kaldırılır. `AnsekaiError` olmayan her hata `network_error` olur.
 - `take(text)` (özel): `SocketTransport.take` ile aynı.
 - `failAll()` (özel): aynı.
 - `close()`: `open=false`, hepsini başarısız yap, oturumu kapat.
@@ -277,8 +278,8 @@ Büyüyen bir tamponda paket oluşturur (64 bayttan başlar). Metotlar zincirlen
 #### `class WireReader` (internal)
 Bir `Uint8Array`'den paket okur (aynı bellek üzerinde bir `DataView` tutar, `byteOffset`'e saygı gösterir). Public `offset`.
 - `done` (getter): paketin tamamı okunduğunda true.
-- `need(bytes)` (özel): daha az bayt kalmışsa `Error("a packet of the room is broken")` fırlatır. Her okuma ondan geçer.
-- `byte()`, `varint()` (çarpmayla biriktirir; uzunluk sınırı yok, yani 0xff baytlarından oluşan bir akış veri bitene kadar okur, sonra `need` ile başarısız olur), `f32()`, `f64()`, `text()` (varint uzunluk, sonra UTF-8 çözme).
+- `need(bytes)` (özel): daha az bayt kalmışsa ya da boyut güvenli bir tam sayı değilse `Error("a packet of the room is broken")` fırlatır. Her okuma ondan geçer.
+- `byte()`, `varint()` (çarpmayla biriktirir; en fazla 10 bayt, daha uzunu fırlatır), `f32()`, `f64()`, `text()` (varint uzunluk, sonra UTF-8 çözme).
 - `value(depth = 0)`: bir etiket ve değeri okur: nil `null` verir; false/true; int zig-zag'ı çözer (`raw` çiftse `raw/2`, tekse `-(raw+1)/2` verir); float; text; vector yeni bir `Vector3` verir; list ve map önce sayıyı sonra öğeleri okur (bir map anahtarı metindir; sonraki yinelenen anahtarlar üzerine yazar). Bilinmeyen etiket ya da 32'nin üzerinde derinlik "a packet of the room is broken" fırlatır. Uç durum: kötü bir paketteki çok büyük bir `count`, `need` başarısız olana kadar döner; bu güvenlidir ama iş yaratabilir.
 
 Çağıranlar: `webtransport.ts` (bir oda çağrısının cevabı) ve `rooms.ts`.
@@ -291,6 +292,8 @@ Bir `Uint8Array`'den paket okur (aynı bellek üzerinde bir `DataView` tutar, `b
 | `fileAhead` (websocket.ts) | 1024 * 1024 | Bir sonraki parça gönderilmeden önce soketde bekleyebilecek bayt (her 10 ms'de bir kontrol edilir) |
 | `maxDatagram` (webtransport.ts) | 1000 | Bundan büyük oda paketleri datagram olarak değil akışta gider |
 | WebTransport'ta dosya parçası | 64 * 1024 | `ModuleTransport.file` içinde Blob'dan okunan parçaların boyutu |
+| `maxMessage` (transport.ts) | 16 * 1024 * 1024 | TCP ya da WebTransport'ta sunucunun en uzun mesajı, daha büyük bir uzunluk bağlantıyı bitirir |
+| `maxVarint` (wire.ts) | 10 | Okunan en uzun sayının baytları, 64 bit |
 | `maxDepth` (wire.ts) | 32 | Yazılan ya da okunan değerlerin en derin iç içeliği |
 | `http.timeoutMs` | `HttpOptions`'tan (client.ts içinde ayarlanır) | Soket açma, bir çağrı cevabını bekleme ve WebTransport `ready` yarışı için zaman aşımı |
 | WebSocket yolu | `/api/socket?key=&module=` | Modül çağrıları ve değişiklikler |

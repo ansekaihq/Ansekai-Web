@@ -51,9 +51,9 @@ Data.get -> Auth.call("data.get", params)
       lane = call.lane ?? "data"; lane.moving bekle
       lane.active.send(call)               (başta HTTP)
          httpTransport -> request():
-            locate() bekle                 (bir kez: kayıtlı home ya da GET /api/network/home)
+            locate() bekle                 (bir kez: origin'e GET /api/network/home, cevap yoksa kayıtlı home)
             fetch POST, yol routes'tan     (X-Ansekai-Key, Authorization başlıkları)
-            421 + home  -> moveHome, bir kez yeniden dene
+            421         -> moveHome (yalnızca origin'in ya da home'un), bir kez yeniden dene
             503 busy    -> retryAfter * rastgele(0.5..1.5) bekle, en çok 3 kez
             hata        -> AnsekaiError(code, status, retryAfter)
          <- Answer { body, protocol?, browser?, lane?, files? }
@@ -113,7 +113,7 @@ Storage.upload/download -> Connection.transportOf("storage") + fileRoadOf("stora
 | Durum | Nerede | Not |
 |---|---|---|
 | Oturum (token, oyuncu, bitiş) | `Auth` alanları; `SessionStorage` içinde `ansekai.<gameKey>.session` altında JSON | tarayıcıda `localStorage`, yoksa bellek; bir kez geri yüklenir |
-| Home | `HttpOptions.url`, anahtar `ansekai.home.<gameKey>` | origin'den farklıysa ağ hatasından sonra unutulur |
+| Home | `HttpOptions.url`, `{origin, home}` olarak `ansekai.<gameKey>.home` anahtarı | her açılışta ve ağ hatasından sonra sorulur; origin cevap vermezken kayıtlı olan kullanılır, başka bir origin'inki silinir |
 | Content paketi | anahtar `ansekai.content.<gameKey>.<language>` | `ETag` saklanır; çevrimdışıyken saklanan kullanılır |
 | Şeritler (aktif yol, istek, dinleyici, moving) | `Connection` içinde bellek | sayfa kapanınca kaybolur |
 | Realtime izlemeleri, yol başına son revision | `Realtime` içinde bellek | yeniden bağlanınca `refresh` ile kurulur |
@@ -134,9 +134,10 @@ Burada JavaScript tek thread'lidir, kilit yoktur. Eşzamanlılık promise'lerle 
 
 ## 5. Nasıl bozulur ve nasıl toparlanır
 
-- Ağ hatası ya da zaman aşımı: `request` `network_error` veya `timeout` fırlatır (status 0). Status 0 hataları şeridi asla taşımaz. İlk hata, eski bir kayıtlı home'u bırakıp bir kez yeniden deneyebilir.
+- Ağ hatası ya da zaman aşımı: `request` `network_error` veya `timeout` fırlatır (status 0). Status 0 hataları şeridi asla taşımaz. Bir home cevap vermezse origin'e yeniden sorulur ve çağrı bir kez yeni home'a gider; yenisi yoksa home kalır ve çağrı başarısız olur.
 - Sunucu meşgul: 503 `busy` rastgele yayılımla 3 kez denenir; sonra `AnsekaiError("busy")`.
-- Yanlış sunucu: `home` içeren 421 oraya taşır ve bir kez yeniden dener.
+- Yanlış sunucu: sayılan bir `home` içeren 421 oraya taşır ve bir kez yeniden dener.
+- Okunamayan bir mesaj tek başına atılır (`readMessage`); TCP ya da WebTransport'ta 16 MiB'ın üstünde bir uzunluk bağlantıyı bitirir. Oyunun hata fırlatan bir dinleyicisi bildirilir ve hiçbir şeyi durdurmaz (`tell`).
 - Başarısız yol taşıması: yok sayılır, eski yol kalır.
 - Kopan canlı bağlantı: `Connection.drop`/`lost` şeridi HTTP'ye geri koyar ve dinleyiciye haber verir; `Realtime` 1 sn ile 30 sn arası bekleyerek yeniden bağlanır ve revision ile yakalar.
 - Biten oturum: `not_signed_in` veya `token_expired` `Auth.finish` çalıştırır, dinleyiciler oyuncunun çıktığını duyar.
@@ -146,8 +147,9 @@ Burada JavaScript tek thread'lidir, kilit yoktur. Eşzamanlılık promise'lerle 
 
 ## 6. Güvenlik sınırları
 
-- **Güvenilen**: oyunun verdiği sunucu adresi, sunucu cevaplarının başlıkları (yol ipuçları) ve sunucunun `home` cevabı. İpuçları yalnızca istemcinin ulaşabildiği yollar arasından seçim için kullanılır, asla kod çalıştırmak için değil.
-- **Kontrol edilen**: `browserModes` yalnızca `webtransport` ve `websocket` bırakır; `setFileRoad` geçersiz değerleri yok sayar; `Sealer` bilinmeyen cipher için `unsupported_encryption` fırlatır; link anahtarları yalnızca TLS ile gelir (link sadece `keyExchange` `tls` ise kullanılır); wire okuyucusu derinliği 32 ile sınırlar (`maxDepth`); bozuk gövde ya da kayıtlı JSON null olur ya da silinir.
+- **Güvenilen**: oyunun verdiği sunucu adresi ve sunucu cevaplarının başlıkları (yol ipuçları). İpuçları yalnızca istemcinin ulaşabildiği yollar arasından seçim için kullanılır, asla kod çalıştırmak için değil.
+- **Sunucu adresleri** (home'lar, başka sunucudaki odalar, bölge probe'ları, kayıtlı home): `serverAddress` içinde kullanıcı olmayan `http` ve `https` adresleri kabul eder, oyuna `https` verildiyse yalnızca `https`. Yalnızca origin ve geçerli home bir home söyleyebilir, bir odanın sunucusu söyleyemez.
+- **Kontrol edilen**: `browserModes` yalnızca `webtransport` ve `websocket` bırakır; `setFileRoad` geçersiz değerleri yok sayar; `Sealer` bilinmeyen cipher için `unsupported_encryption` fırlatır; link anahtarları yalnızca TLS ile gelir (link sadece `keyExchange` `tls` ise kullanılır); wire okuyucusu derinliği 32 ile (`maxDepth`), bir sayıyı 10 baytla sınırlar; sunucunun mühürlü bir paketi bir kez sayılır (`Sealer.accept`); sonlu sayı olmayan zamanlar ve konumlar asla çizilmez; bozuk gövde ya da kayıtlı JSON null olur ya da silinir.
 - **Burada yapılmayan**: SDK oturum bitiş tarihini kontrol etmez, veri sınırlarını (değer 12 KB, 100 anahtar, 32 abonelik, anahtar 1 ile 128 karakter) uygulamaz (sunucu yapar) ve UDP yeniden gönderimlerini tekilleştirmez (unclear: sunucu nasıl tekilleştiriyor).
 - Oyun anahtarı `X-Ansekai-Key` başlığında ya da soket URL'sinde `key=` olarak gider; token `Authorization` içinde gider.
 - `link.ts` yalnızca Node'dur, dinamik import ile yüklenir; tarayıcıdan erişilen koddan asla statik import edilmez.
@@ -163,6 +165,9 @@ Burada JavaScript tek thread'lidir, kilit yoktur. Eşzamanlılık promise'lerle 
 | match yoklama / `onAssigned` yoklama | 1000 / 2000 ms |
 | bölge ping turu | 3 |
 | WebTransport açma zaman aşımı | 4000 ms |
+| bilinen bir home varken açılışta origin'i bekleme | 3000 ms |
+| TCP ya da WebTransport'ta en uzun mesaj | 16 MiB |
+| linkte geç gelip yine sayılan paketler | en yenisinin 64 gerisine kadar |
 | oda saati yumuşatma / çizim gecikmesi | 0.2 / 0.1 sn |
 | Self paket başlığı / etiketi | 25 / 16 bayt |
 | UDP yeniden gönderim | 250 ms |
@@ -184,15 +189,18 @@ Testler `test/*.test.mjs` dosyalarıdır ve `npm test` ile çalışır (`tsc`, s
 | `cache.test.mjs` | cache katmanı, bitişler, eksik ve alınmış anahtarlar |
 | `content.test.mjs` | diller, ETag, çevrimdışı, uzaktan yapılandırma |
 | `files.test.mjs` | yükleme, indirme range'leri, bağlantılar, hatalar |
-| `home.test.mjs` | home araması, hatırlanan home, 421 taşıması |
+| `home.test.mjs` | home araması, hatırlanan home, 421 taşıması, hangi adreslerin sayıldığı |
+| `link.test.mjs` | testin sunucusuna karşı TCP ve UDP: paketler bir kez sayılır, bozuk olanlar atılır |
 | `realtime.test.mjs` | abonelik, iletim, yeniden bağlanma, ping, bağlantı taşımaları |
 | `browser.test.mjs` | tarayıcı yol seçimi: önce WebTransport sonra WebSocket, Node'un UDP'ye ulaşması |
 | `rooms.test.mjs` | mevcut oda, katılma, eşleştirme, iptal, `onAssigned` |
-| `timeline.test.mjs` | `Timeline`, oda saati ve ping, ikili format, datagram onayları |
+| `timeline.test.mjs` | `Timeline`, oda saati ve ping, ikili format, datagram onayları, bozuk paketler |
+| `websocket.test.mjs` | sessiz bir soket sunucunun ping'ine cevap verir, bozuk bir mesaj hiçbir şeyi bitirmez |
+| `webtransport.test.mjs` | bellekteki bir oturum üzerinden bir odanın hattı |
 | `live.test.mjs` | gerçek sunucuya karşı auth, data ve realtime |
 | `move.mjs` | yardımcı dosya, `*.test.mjs` deseniyle çalışmaz (unclear: hangi test kullanıyor) |
 
-İsimli bir testle kapsanmayanlar: `link.ts` (TCP/UDP) ve `webtransport.ts` modül yolu (unclear: bunlara işaret eden bir test dosyası adı yok).
+İsimli bir testle kapsanmayanlar: `webtransport.ts` içindeki modül yolu ve dosya akışları.
 
 ## 9. Nasıl eklenir ya da değiştirilir
 

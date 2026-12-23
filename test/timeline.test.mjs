@@ -49,6 +49,18 @@ test("a timeline gives the two snapshots around a time", () => {
   assert.deepEqual(line.latest(), { x: 4 });
 });
 
+test("a time that is no number has no place in a timeline", () => {
+  const line = new Timeline();
+
+  line.push(NaN, 1);
+  assert.equal(line.at(NaN), null);
+  line.push(1, 1);
+  line.push(Infinity, 9);
+  line.push(2, 2);
+  assert.deepEqual(line.at(NaN), { before: 2, after: 2, amount: 1 });
+  assert.equal(line.latest(), 2);
+});
+
 test("a timeline keeps a second", () => {
   const line = new Timeline();
 
@@ -80,6 +92,73 @@ test("the binary format carries every value and a vector", () => {
 
   assert.deepEqual(back, { ...value, at: new Vector3(1, 2.5, -3) });
   assert.ok(back.at instanceof Vector3);
+});
+
+test("a number of the binary format that never ends, or is longer than the packet, is refused", () => {
+  const long = (size) => Uint8Array.from([...new Array(size - 1).fill(0x80), 0]);
+
+  assert.throws(() => new WireReader(long(148)).varint(), /broken/);
+  assert.throws(() => new WireReader(long(11)).varint(), /broken/);
+  assert.equal(new WireReader(long(10)).varint(), 0);
+  assert.throws(() => new WireReader(long(148)).text(), /broken/);
+  assert.throws(() => new WireReader(new WireWriter().varint(2 ** 52).byte(1).bytes()).text(), /broken/);
+
+  // Whole numbers up to 2^53 go as varints of nine bytes
+  for (const value of [2 ** 53 - 1, -(2 ** 52), 0, -1]) {
+    assert.equal(new WireReader(new WireWriter().value(value).bytes()).value(), value);
+  }
+});
+
+test("a broken packet of the state changes nothing and the next one counts", async () => {
+  const { room, packet } = await open("datagrams");
+  const head = (seq) => new WireWriter().byte(packets.state).varint(seq).byte(1).f64(100);
+
+  assert.throws(() => packet(Uint8Array.from([...head(1).bytes(), ...new Array(147).fill(0x80), 0, 0, 0])), /broken/);
+  packet(head(1).varint(1).varint(1).text("hp").varint(1).varint(1).value(5).varint(0).bytes());
+  assert.equal(room.state.get("hp"), 5);
+});
+
+test("a ping without a number moves no clock", async () => {
+  const { room, said, packet } = await open("binary");
+  const before = said.length;
+
+  packet(new WireWriter().byte(packets.ping).f64(NaN).f64(0.1).bytes());
+  assert.ok(Number.isFinite(room.serverTime()));
+  assert.equal(said.length, before);
+});
+
+test("a snapshot with a place that is no number isn't drawn", async () => {
+  const { room, packet } = await open("binary");
+  const spawned = { object: 3, owner: "2", prefab: "hero", data: null, authority: "player", position: [1, 2, 3], rotation: [0, 0, 0, 1] };
+  const snapshot = (time, x) => {
+    const writer = new WireWriter().byte(packets.sync).f64(time).byte(0).varint(1).varint(3).f32(x);
+
+    [2, 3, 0, 0, 0, 1, 0, 0, 0].forEach((value) => writer.f32(value));
+    return writer.bytes();
+  };
+
+  packet(new WireWriter().byte(packets.event).text("sync.spawned").value(spawned).bytes());
+  packet(snapshot(room.serverTime() + 1, NaN));
+  packet(snapshot(NaN, 5));
+  assert.deepEqual(room.syncSample(3, room.serverTime() + 2).position, new Vector3(1, 2, 3));
+  assert.deepEqual(room.syncSample(3, NaN).position, new Vector3(1, 2, 3));
+  packet(snapshot(room.serverTime() + 1, 7));
+  assert.deepEqual(room.syncSample(3, room.serverTime() + 2).position, new Vector3(7, 2, 3));
+});
+
+test("a listener of a room that throws stops no other", async (t) => {
+  const { room, push } = await open();
+  const errors = t.mock.method(console, "error", () => {});
+  const heard = [];
+
+  room.on("message", () => {
+    throw new Error("a mistake of the game");
+  });
+  room.on("message", (message) => heard.push(message));
+  push({ event: "room.message", data: 1 });
+  push({ event: "room.message", data: 2 });
+  assert.deepEqual(heard, [1, 2]);
+  assert.equal(errors.mock.calls.length, 2);
 });
 
 test("a room keeps its state from binary changes, a key comes once and then as a number", async () => {

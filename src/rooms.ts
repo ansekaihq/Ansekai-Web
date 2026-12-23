@@ -1,6 +1,7 @@
 import type { Auth } from "./auth.js";
 import { AnsekaiError } from "./errors.js";
-import { locate, request, type HttpOptions } from "./http.js";
+import { locate, request, serverAddress, type HttpOptions } from "./http.js";
+import { readMessage, tell } from "./listeners.js";
 import type { Transport } from "./transport.js";
 import { openWebTransport, webTransportAvailable, type WebTransportInfo } from "./webtransport.js";
 import { Timeline, lerp } from "./timeline.js";
@@ -37,6 +38,8 @@ export type RoomFormat = "binary" | "json";
 export type Rotation = [number, number, number, number];
 
 // What a synced object is, in the binary format of rooms only: places are y up, right handed and in meters, the axes of the server
+// What a prefab is checked with, its shape, maxSpeed, step and skin, is set in the panel for the template of the room; the ones here only count on
+// servers up to Ansekai 1.18
 export type SyncOptions = {
   prefab?: string; // What other clients make for it
   data?: unknown; // JSON up to 1 KB other clients get with it
@@ -134,11 +137,11 @@ function socketPipe(socket: WebSocket, events: PipeEvents): Pipe {
   const waiting = new Map<number, Waiting>();
   let nextId = 0;
 
-  socket.addEventListener("message", (event) => {
-    const message = JSON.parse(String(event.data)) as { id?: number; reply?: { status: number; body: { error?: string } } };
+  const take = (text: string) => {
+    const message = JSON.parse(text) as { id?: number; reply?: { status: number; body: { error?: string } } };
 
     if (!message.reply || message.id === undefined) {
-      events.push(String(event.data));
+      events.push(text);
       return;
     }
 
@@ -151,7 +154,9 @@ function socketPipe(socket: WebSocket, events: PipeEvents): Pipe {
     } else {
       entry?.resolve(message.reply.body);
     }
-  });
+  };
+
+  socket.addEventListener("message", (event) => readMessage(() => take(String(event.data))));
 
   socket.addEventListener("close", () => {
     for (const entry of waiting.values()) {
@@ -207,14 +212,13 @@ function binarySocketPipe(socket: WebSocket, events: PipeEvents): Pipe {
   const waiting = new Map<number, Waiting>();
   let nextId = 0;
 
-  socket.binaryType = "arraybuffer";
-  socket.addEventListener("message", (event) => {
-    if (typeof event.data === "string") {
-      events.push(event.data);
+  const take = (data: string | ArrayBuffer) => {
+    if (typeof data === "string") {
+      events.push(data);
       return;
     }
 
-    const bytes = new Uint8Array(event.data as ArrayBuffer);
+    const bytes = new Uint8Array(data);
 
     if (bytes[0] !== packets.reply) {
       events.packet(bytes);
@@ -226,7 +230,10 @@ function binarySocketPipe(socket: WebSocket, events: PipeEvents): Pipe {
 
     waiting.delete(reply.id);
     settle(entry, reply);
-  });
+  };
+
+  socket.binaryType = "arraybuffer";
+  socket.addEventListener("message", (event) => readMessage(() => take(event.data as string | ArrayBuffer)));
 
   socket.addEventListener("close", () => {
     for (const entry of waiting.values()) {
@@ -472,7 +479,7 @@ export class Room<Message = unknown> {
       lost: () => {
         if (!this.ended) {
           this.ended = true;
-          this.listeners.lost.forEach((listener) => listener());
+          tell(this.listeners.lost);
         }
       },
     });
@@ -491,7 +498,13 @@ export class Room<Message = unknown> {
   }
 
   // A ping carries the clock of the room, it was sent half a ping ago, the answer goes at once so the room measures the next ping
-  private clock(time: number, rtt: number | null) {
+  // The first ping of a room comes without a measure, one that isn't a number is taken the same way
+  private clock(time: number, measured: number | null) {
+    if (!Number.isFinite(time)) {
+      return;
+    }
+
+    const rtt = Number.isFinite(measured) ? measured : null;
     const sample = time + (rtt ?? 0) / 2 - localSeconds();
 
     this.rtt = rtt;
@@ -512,7 +525,7 @@ export class Room<Message = unknown> {
       this.state.set(key, value);
     }
 
-    this.listeners.state.forEach((listener) => listener(change));
+    tell(this.listeners.state, change);
   }
 
   // An object of another player or of the world this client hears of, from its event or from a list; false when it knew it
@@ -541,14 +554,14 @@ export class Room<Message = unknown> {
 
     for (const object of body?.objects ?? []) {
       if (this.adopt(object)) {
-        this.listeners.syncSpawned.forEach((listener) => listener(object));
+        tell(this.listeners.syncSpawned, object);
       }
     }
   }
 
   private gone(object: number) {
     if (this.others.delete(object)) {
-      this.listeners.syncDespawned.forEach((listener) => listener(object));
+      tell(this.listeners.syncDespawned, object);
     }
   }
 
@@ -559,7 +572,7 @@ export class Room<Message = unknown> {
       const spawned = data as unknown as SyncSpawned;
 
       if (this.adopt(spawned)) {
-        this.listeners.syncSpawned.forEach((listener) => listener(spawned));
+        tell(this.listeners.syncSpawned, spawned);
       }
     } else if (name === "sync.despawned") {
       this.gone(object);
@@ -569,7 +582,7 @@ export class Room<Message = unknown> {
       // From here the moves start from where the room put the object, the ones on their way are dropped by it
       if (mine) {
         mine.epoch = data.epoch as number;
-        this.listeners.syncCorrected.forEach((listener) => listener({ object, ...pose(data) }));
+        tell(this.listeners.syncCorrected, { object, ...pose(data) });
       }
     } else if (name === "sync.authority") {
       // An object of the world this player touched is ours to move from the epoch of the event, one that went back is drawn again
@@ -583,7 +596,7 @@ export class Room<Message = unknown> {
         this.adopt({ object, owner: "", prefab: "", data: null, authority: "server", position: authority.position, rotation: authority.rotation });
       }
 
-      this.listeners.syncAuthority.forEach((listener) => listener(authority));
+      tell(this.listeners.syncAuthority, authority);
     } else {
       return false;
     }
@@ -597,13 +610,13 @@ export class Room<Message = unknown> {
     }
 
     if (name === "room.message") {
-      this.listeners.message.forEach((listener) => listener(data as Message));
+      tell(this.listeners.message, data as Message);
     } else if (name === "room.kicked") {
       this.end();
-      this.listeners.kicked.forEach((listener) => listener());
+      tell(this.listeners.kicked);
     } else if (name === "room.closed") {
       this.end();
-      this.listeners.closed.forEach((listener) => listener({ reason: reason ?? "", result: result ?? null }));
+      tell(this.listeners.closed, { reason: reason ?? "", result: result ?? null });
     }
   }
 
@@ -620,17 +633,14 @@ export class Room<Message = unknown> {
       this.snapshot(reader);
     } else if (kind === packets.ping) {
       const time = reader.f64();
-      const rtt = reader.f64();
 
-      this.clock(time, Number.isNaN(rtt) ? null : rtt);
+      this.clock(time, reader.f64());
     } else if (kind === packets.state) {
       const seq = reader.varint();
 
       if (seq <= this.stateSeq) {
         return;
       }
-
-      this.stateSeq = seq;
 
       const full = reader.byte() === 1;
       const time = reader.f64();
@@ -668,6 +678,7 @@ export class Room<Message = unknown> {
         }
       }
 
+      this.stateSeq = seq;
       this.changeState({ set, removed, full, time });
       this.pipe?.ack?.(seq);
     }
@@ -700,8 +711,11 @@ export class Room<Message = unknown> {
 
       const timeline = this.others.get(object);
 
+      // A place that is no number can't be drawn, the one before it stays
       if (timeline) {
-        timeline.push(time, values);
+        if (values.every(Number.isFinite)) {
+          timeline.push(time, values);
+        }
       } else if (!this.own.has(object)) {
         unknown = true;
       }
@@ -826,7 +840,7 @@ export class Rooms {
       return regions[0]?.name ?? fallback;
     }
 
-    const timed = await Promise.all(regions.map(async (region) => ({ name: region.name, ping: region.probe === null ? null : await this.ping(region.probe || this.http.url) })));
+    const timed = await Promise.all(regions.map(async (region) => ({ name: region.name, ping: await this.pingOf(region.probe) })));
     const best = timed.filter((item): item is { name: string; ping: number } => item.ping !== null).sort((first, second) => first.ping - second.ping)[0];
 
     return best?.name ?? fallback;
@@ -837,12 +851,19 @@ export class Rooms {
   async join<Message = unknown>(roomId: string, options: { format?: RoomFormat } = {}): Promise<Room<Message>> {
     const format = options.format ?? "binary";
     const answer = (await this.call("/api/rooms/join", { room: roomId })) as { ticket: string; url: string; room: RoomInfo; webtransport: WebTransportInfo | null };
+    const server = answer.url ? serverAddress(this.http, answer.url) : null;
+
+    // Its address counts like the one of a home, the ticket doesn't leave for any other
+    if (answer.url && !server) {
+      throw new AnsekaiError("invalid_url");
+    }
+
     const room = new Room<Message>(answer.room, () => this.auth.currentPlayer?.id ?? null);
 
     await locate(this.http);
 
-    // A room on another server is reached there, the key of the game and the session stay the same
-    const target: HttpOptions = answer.url ? { ...this.http, url: answer.url, origin: answer.url, storage: undefined, located: Promise.resolve() } : this.http;
+    // A room on another server is reached there with its ticket, the calls of the game stay at its home
+    const target: HttpOptions = server ? { ...this.http, url: server, fixed: true, located: Promise.resolve() } : this.http;
 
     await room.attach(async (events) => {
       const { mode, keyExchange, encryption } = answer.room.connection;
@@ -899,7 +920,7 @@ export class Rooms {
 
         if (room && room.id !== last && !stopped) {
           last = room.id;
-          listener(room);
+          tell([listener], room);
         }
       } catch {
         // A lost check is tried again with the next one
@@ -923,6 +944,13 @@ export class Rooms {
 
   private async call(path: string, body: Record<string, unknown>): Promise<unknown> {
     return request<unknown>(this.http, path, { method: "POST", token: await this.playerToken(), body });
+  }
+
+  // An empty probe is the home of the game, a region without one or with an address that doesn't count can't be measured
+  private async pingOf(probe: string | null): Promise<number | null> {
+    const server = probe ? serverAddress(this.http, probe) : probe === null ? null : this.http.url;
+
+    return server === null ? null : this.ping(server);
   }
 
   // The best of a few after one that opens the connection

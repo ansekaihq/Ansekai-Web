@@ -28,7 +28,6 @@ function fileRoad(value: unknown): FileRoad | undefined {
   return value === "http" || value === "websocket" || value === "webtransport" ? value : undefined;
 }
 
-
 // What a connection that stays open tells its owner
 export type LiveEvents = {
   push(text: string): void;
@@ -81,6 +80,9 @@ export function toAnswer(text: string): Answer {
 
   return { body: answer.body, ...(answer.protocol ? { protocol: answer.protocol } : {}), ...(browser ? { browser } : {}), ...(answer.lane ? { lane: answer.lane } : {}), ...(files ? { files } : {}) };
 }
+
+// Bytes of one message of a server at most, a length above it comes from a stream that is broken
+export const maxMessage = 16 * 1024 * 1024;
 
 type Route = { path: string; verb: "GET" | "POST" };
 

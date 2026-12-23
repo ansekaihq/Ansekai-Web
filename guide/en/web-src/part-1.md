@@ -19,7 +19,7 @@ new Ansekai({url, gameKey})            client.ts
  
 client.auth.login(...)
    -> Connection.send({method:"auth.login"})  -> HTTP request()  -> http.ts
-        -> locate(): ask /api/network/home once, remember home
+        -> locate(): ask /api/network/home at every start, remember home
         -> fetch POST, headers X-Ansekai-Key / Authorization
         -> reads X-Ansekai-Protocol etc. to learn the best road
    <- {token, player, expiresAt}  Auth saves it in SessionStorage
@@ -109,7 +109,7 @@ Waits for restore (so an old saved session does not overwrite the new one later)
 Clears session, removes the storage key, announces.
 
 #### `Auth.announce()` (private)
-Calls every listener with `currentPlayer`.
+Calls every listener with `currentPlayer`, through `tell`.
 
 #### `Auth.restore()` (private)
 Runs once (the `??=` caches the promise). Reads the saved JSON; broken JSON is removed. It does not check the expiry date; the server decides.
@@ -214,7 +214,7 @@ All texts / all config values (empty objects before load).
 Parses the saved JSON; returns it only if it has an etag and a bundle with texts, else null (also on parse errors).
 
 #### `Content.fetch(language, etag, retried = false)` (private)
-`locate`, then GET `/api/content?language=...` with header `X-Ansekai-Key` and `If-None-Match` when it has an etag, `cache: "no-store"`, a timeout. Network failure becomes `timeout` or `network_error`. 304 returns null. On 421 with a `home` field it calls `moveHome` and retries once. Not ok gives `AnsekaiError(body.error ?? "server_error", status)`. Success returns `{etag, bundle}` with the weak-prefix `W/` and quotes removed from the ETag header.
+`locate`, then GET `/api/content?language=...` with header `X-Ansekai-Key` and `If-None-Match` when it has an etag, `cache: "no-store"`, a timeout. Network failure becomes `timeout` or `network_error`. 304 returns null. On 421 it calls `moveHome` and retries once if that says so. Not ok gives `AnsekaiError(body.error ?? "server_error", status)`. Success returns `{etag, bundle}` with the weak-prefix `W/` and quotes removed from the ETag header.
 
 ### `src/data.ts` — Player Data, private per-player key/value store
 
@@ -251,7 +251,7 @@ Calls through `Auth.call`, unwraps `entry`.
 ### `src/errors.ts` — every error the SDK throws
 
 #### `messages` (constant)
-A map from error code to a human sentence (for example `invalid_key`, `email_taken`, `token_expired`, `rate_limited`, `busy`, `version_conflict`, `file_not_found`, `link_expired`, `network_error`, `timeout`). A code that is not listed gets `The server said <code>.` Not every code the server can send is in the map; rooms codes such as `room_not_found` use the fallback sentence. Note: the code `unsupported_encryption` thrown in `link.ts` is also not in the map.
+A map from error code to a human sentence (for example `invalid_key`, `email_taken`, `token_expired`, `rate_limited`, `busy`, `version_conflict`, `file_not_found`, `link_expired`, `network_error`, `timeout`, `wrong_home` for a home this client can not go to, `invalid_url` for a room at an address that does not count). A code that is not listed gets `The server said <code>.` Not every code the server can send is in the map; rooms codes such as `room_not_found` use the fallback sentence. Note: the code `unsupported_encryption` thrown in `link.ts` is also not in the map.
 
 #### `AnsekaiError` (class, extends `Error`)
 Fields: `code` (for programs), `status` (HTTP status, 0 if none), `retryAfter` (seconds, 0 if none), and optional `protocol`, `browser`, `lane` (hints the server may attach to a refused call: the connection the module wants, what a browser takes for TCP/UDP, a road of its own). `name` is `"AnsekaiError"`. The `message` is for people. Thrown by every module; check `error.code`.
@@ -324,24 +324,33 @@ Builds headers, picks the content type (given, else text/plain for strings, else
 `X-Ansekai-Key` and, if signed in, `Authorization: Bearer`.
 
 #### `Storage.fetch(path, init, retried)` (private)
-`locate`, fetch. A failure is `aborted` (AbortError) or `network_error`. Reads `X-Ansekai-Files` (`setFileRoad`) and `X-Ansekai-Protocol`/`X-Ansekai-Browser` (`hint`). On 421 with a `home` it moves home and retries once, unless the body is a stream (it cannot be sent twice). Not ok becomes `AnsekaiError`.
+`locate`, fetch. A failure is `aborted` (AbortError) or `network_error`. Reads `X-Ansekai-Files` (`setFileRoad`) and `X-Ansekai-Protocol`/`X-Ansekai-Browser` (`hint`). On 421 it retries once if `moveHome` says so, unless the body is a stream (it cannot be sent twice). Not ok becomes `AnsekaiError`.
 
 ### `src/http.ts` — HTTP plumbing, home lookup and retries
 
 #### `HttpOptions` (type)
-`url` (current server; the home once known), `origin` (address the game was given), `gameKey`, `timeoutMs`, `fetch`, optional `storage`, optional `located` (the promise of the lookup).
+`url` (current server; the home once known), `origin` (address the game was given), `gameKey`, `timeoutMs`, `fetch`, optional `storage`, optional `located` (the promise of the lookup) and `asking` (the origin is being asked again), `fixed` (the server of one room, the calls stay on it).
 
-#### `homeKey(options)` (private)
-`ansekai.home.<gameKey>`.
+#### `homeKey(options)`, `oldHomeKey(options)` (private)
+`ansekai.<gameKey>.home`, the note `{origin, home}`. The old key `ansekai.home.<gameKey>` held an address alone; it is removed and never read.
+
+#### `serverAddress(options, value)`
+The rule for every address that a server or the device names: homes, rooms on another server, region probes. It must parse as `http` or `https` without a user or password in it, and as `https` when the game was given an `https` address. Returns it without its query, hash and trailing slashes, or null when it does not count.
 
 #### `locate(options)`
-Runs once per options object. Uses the remembered home from storage if present; otherwise GET `<origin>/api/network/home` and, if it answers a `home`, calls `moveHome`. Any failure is ignored: a server from before networks, or a down server, keeps the given address. Called before every HTTP call.
+Runs `ask` once per options object and is awaited before every HTTP call.
 
-#### `moveHome(options, home)`
-Sets `options.url` (trailing slashes cut) and remembers it in storage. Called when the server answers 421 with a `home`.
+#### `ask(options)` (private)
+GET `<origin>/api/network/home` (`cache: "no-store"`). An address that `serverAddress` takes becomes the home; an empty `home` or a 404 (a server from before networks) means the address the game was given. Without an answer that counts, the home that was known stays: the one in use, or the remembered one at a start. When a home is known it waits 3 seconds at most (`knownHomeWaitMs`), so an address that is down does not hold a start up.
 
-#### `forgetHome(options)` (private)
-If the url is not the origin, removes the remembered home, goes back to the origin, resets `located` and locates again. Returns true if it did. A remembered home that does not answer may be a stale note.
+#### `remembered(options)`, `remember(options)` (private)
+Read and write the note. A note of another origin, or with an address that does not count, is removed.
+
+#### `moveHome(options, server, home)`
+Called when `server` answered 421. Returns true when the call has another server to go to. Only the origin and the current home are listened to; if the home changed while the call was on its way, the call goes to the new one. The server of a single room (`fixed`) never names a home.
+
+#### `askAgain(options, silent)` (private)
+When the home `silent` does not answer, the origin is asked again (one question at a time). Returns true when the game lives elsewhere now, the call then goes there once. If the origin says the same home or does not answer either, the home and its note stay and the call fails.
 
 #### `maxBusyTries`
 3.
@@ -356,7 +365,7 @@ A promise that resolves after a timer.
 Keeps only `"webtransport"` and `"websocket"` from a list; undefined if not an array or nothing is left. Used by `files.ts` and `request`.
 
 #### `request(options, path, call, onProtocol?, onLane?, onFiles?, retried = false, busyTries = 0)`
-The single door for HTTP. Steps: `locate`; headers `X-Ansekai-Key`, JSON content type if there is a body, bearer token; fetch with timeout. On a thrown fetch error: if not yet retried and `forgetHome` says it forgot, retry once; else `timeout` or `network_error`. Reads headers: `X-Ansekai-Protocol` (calls `onProtocol` if one of websocket/webtransport/tcp/udp, with `X-Ansekai-Browser`), `X-Ansekai-Lane`, `X-Ansekai-Files`. Parses the JSON body (null on failure). 421 with `home`: `moveHome` and retry once. 503 with error `busy`: wait the `retryAfter` (or 1 second) times a random 0.5 to 1.5, then retry, up to 3 times (the random spread keeps a crowd from coming back all together). `retryAfter` is `body.retryAfter`, else the `Retry-After` header as a number, else 0. Not ok: throws `AnsekaiError(body.error ?? "server_error", status, retryAfter)`. Otherwise returns the body. Callers: `httpTransport` (part 2), `Rooms.call`, `link.ts openSession`.
+The single door for HTTP. Steps: `locate`; headers `X-Ansekai-Key`, JSON content type if there is a body, bearer token; fetch with timeout. On a thrown fetch error: if not yet retried and `askAgain` found another home, retry once there; else `timeout` or `network_error`. Reads headers: `X-Ansekai-Protocol` (calls `onProtocol` if one of websocket/webtransport/tcp/udp, with `X-Ansekai-Browser`), `X-Ansekai-Lane`, `X-Ansekai-Files`. Parses the JSON body (null on failure). 421: retry once if `moveHome` says there is another server to go to. 503 with error `busy`: wait the `retryAfter` (or 1 second) times a random 0.5 to 1.5, then retry, up to 3 times (the random spread keeps a crowd from coming back all together). `retryAfter` is `body.retryAfter`, else the `Retry-After` header as a number, else 0. Not ok: throws `AnsekaiError(body.error ?? "server_error", status, retryAfter)`. Otherwise returns the body. Callers: `httpTransport` (part 2), `Rooms.call`, `link.ts openSession`.
 
 ### `src/index.ts` — public exports
 
@@ -395,13 +404,13 @@ An open call: `resolve`, optional `raw` (for the binary room format), `reject`, 
 Encrypts and decrypts packets for one session.
 
 #### `Sealer.constructor(session)`
-Looks up the cipher (throws `unsupported_encryption` if unknown), turns the id and key from hex, cuts the key to the cipher size. Keeps a counter (BigInt).
+Looks up the cipher (throws `unsupported_encryption` if unknown), turns the id and key from hex, cuts the key to the cipher size. Keeps a counter (BigInt) for what it sends, and the newest counter of the server with one bit for each of the 64 packets behind it.
 
 #### `Sealer.seal(id, text)`
 Header: byte 1 (version), 16 byte session id, 8 byte counter (increments each packet). Nonce is 4 zero bytes plus the counter. The message is the request kind, the call id (4 bytes) and the payload; the header is authenticated data (AAD). Output: header, ciphertext, tag.
 
 #### `Sealer.open(packet)`
-Too short gives null. Uses nonce with first byte 1 (so the two directions never share a nonce, server packets use 1 in the first nonce byte while client ones use 0). Checks the tag; any failure gives null (silently dropped). Returns `{kind, id, body}`.
+Too short gives null. Uses nonce with first byte 1 (so the two directions never share a nonce, server packets use 1 in the first nonce byte while client ones use 0). Checks the tag; any failure gives null (silently dropped). Then `accept(counter)`: every counter of the server counts once, and one that comes late over UDP still counts while it is less than 64 behind the newest. Returns `{kind, id, body}`.
 
 #### `LinkTransport` (abstract class, implements `Transport`)
 Common part of TCP and UDP. Has `pending` (map by call id), `events`, a counter `nextId` from 1.
@@ -428,7 +437,7 @@ For the binary room format; the reply comes back as bytes.
 Creates the pending entry with a timeout (`AnsekaiError("timeout")`), for UDP a resend interval that re-seals and writes the same call every 250 ms until it settles (note that each resend seals again with a new counter), then writes the sealed packet.
 
 #### `LinkTransport.take(packet)`
-Opens the packet. A push (kind 3): payload whose first byte is 0x80 or more is binary room data to `pushBytes`, otherwise text to `push`. A response (kind 2) finds the pending entry; unknown id is ignored (a resend can answer twice). Settles with bytes (`raw`) or `toAnswer(text)`.
+Opens the packet; one that can not be read is dropped (`readMessage`). A push (kind 3): payload whose first byte is 0x80 or more is binary room data to `pushBytes`, otherwise text to `push`. A response (kind 2) finds the pending entry; unknown id is ignored (a resend can answer twice). Settles with bytes (`raw`) or `toAnswer(text)`.
 
 #### `LinkTransport.settle(id, finish)` (private)
 Clears timers, deletes the entry, runs the finish; does nothing if already settled.
@@ -440,7 +449,7 @@ Rejects every pending call with `network_error` and closes the socket.
 Constructor `(session, host, timeoutMs)`. Creates a connected UDP socket (udp6 if the host has a colon), listens for messages, ignores errors, `unref`s the socket so it does not keep Node alive. `write` sends and swallows errors (the resend covers the first packet while the socket connects). `shut` closes.
 
 #### `TcpTransport` (class)
-Constructor `(session, host, timeoutMs)`. Connects to the TCP port. Frames are a 4 byte big-endian length and then the packet. `read` collects chunks and cuts complete frames to `take`. `write` prepends the length. A socket close calls `events.lost()`. `shut` destroys the socket. Socket is `unref`ed.
+Constructor `(session, host, timeoutMs)`. Connects to the TCP port. Frames are a 4 byte big-endian length and then the packet. `gather` collects chunks and cuts complete frames to `take`; a frame longer than `maxMessage` (16 MiB) destroys the socket. `write` prepends the length. A socket close calls `events.lost()`. `shut` destroys the socket. Socket is `unref`ed.
 
 #### `openLink(http, protocol, module)`
 Calls `openSession` with `/api/link/session` and `{module}`. A comment says AES-GCM-SIV and ML-KEM need more than Node 22 has, so those games stay on HTTP.
@@ -450,6 +459,14 @@ True if the cipher is in `ciphers`. `Rooms.join` uses it to decide whether a roo
 
 #### `openSession(http, protocol, path, body)`
 POSTs to `path` through `request` (so this runs over TLS), reads the host (brackets removed from IPv6), and builds a TCP or UDP transport. Rooms call it with `/api/rooms/link` and a ticket.
+
+### `src/listeners.ts` — calling the code of the game, reading what came
+
+#### `tell(listeners, ...args)`
+Calls every listener. One that throws stops neither the others nor the connection: its error goes to `reportError` in a page and to `console.error` elsewhere. Used for every event of `Auth`, `Realtime` and `Room`.
+
+#### `readMessage(read)`
+Runs `read` and drops the message when it throws, because it can not be read. Every connection reads through it, so a broken message never ends the process in Node. The errors of listeners do not end here, `tell` reported them already.
 
 ### `src/plugins.ts` — call server plugins
 
@@ -521,7 +538,7 @@ Watches every path again one by one (shows what changed meanwhile).
 `realtime.subscribe`, delivers every entry (paging with `list` and `after`), then, for known paths under the watched one that the server no longer has, delivers a deleted change. Raises `revision`.
 
 #### `Realtime.deliver(change)` (private)
-Ignores a change whose revision is not newer than the one seen. Stores it and calls every listener whose watched path covers it (listeners are copied first so one may unsubscribe inside).
+Ignores a change whose revision is not newer than the one seen. Stores it and calls every listener whose watched path covers it (listeners are copied first so one may unsubscribe inside, and called through `tell`).
 
 #### `Realtime.forget(path)` (private)
 If nothing is watched anymore, clears and stops; else sends `realtime.unsubscribe` (errors ignored).
@@ -535,7 +552,7 @@ Only when there are watches and no retry is waiting. Waits `retryMs` times a ran
 ### `src/rooms.ts` — rooms: matching, joining, live play, and synced objects
 
 #### Types
-`RoomInfo` (id, template, region, tickRate, players, maxPlayers, closesIn seconds, url of the server the room runs on (empty if the home), connection). `RoomRegion = {name, probe}` (probe is a server to ping; empty string means the home; null means no probe). `MatchOptions = {region?, signal?}`. `RoomClosed = {reason, result}`. `StateChange = {set, removed, full, time}`. `RoomFormat = "binary" | "json"`. `Rotation` = `[x,y,z,w]`. `SyncOptions` (prefab, data up to 1 KB, shape capsule/sphere/box with radius/height/size/center, maxSpeed, step 0.3, skin 0.08, position, rotation); places are y up, right handed, in meters. `SyncPose`, `SyncSpawned`, `SyncAuthority`. `Events<Message>` lists room events: `message`, `state`, `closed`, `kicked`, `lost`, `syncSpawned`, `syncDespawned`, `syncCorrected`, `syncAuthority`. `RoomConnection = {mode, delivery, encryption, keyExchange}`. `Pipe` is the private line type (protocol, format, `ack?`, `say`, `input`, `raw?`, `pong`, `close`). `PipeEvents = {push, packet, lost}`. `Waiting` holds a pending call.
+`RoomInfo` (id, template, region, tickRate, players, maxPlayers, closesIn seconds, url of the server the room runs on (empty if the home), connection). `RoomRegion = {name, probe}` (probe is a server to ping; empty string means the home; null means no probe). `MatchOptions = {region?, signal?}`. `RoomClosed = {reason, result}`. `StateChange = {set, removed, full, time}`. `RoomFormat = "binary" | "json"`. `Rotation` = `[x,y,z,w]`. `SyncOptions` (prefab, data up to 1 KB, shape capsule/sphere/box with radius/height/size/center, maxSpeed, step 0.3, skin 0.08, position, rotation; the template of the room decides what a prefab is checked with, the values here only count on servers up to Ansekai 1.18); places are y up, right handed, in meters. `SyncPose`, `SyncSpawned`, `SyncAuthority`. `Events<Message>` lists room events: `message`, `state`, `closed`, `kicked`, `lost`, `syncSpawned`, `syncDespawned`, `syncCorrected`, `syncAuthority`. `RoomConnection = {mode, delivery, encryption, keyExchange}`. `Pipe` is the private line type (protocol, format, `ack?`, `say`, `input`, `raw?`, `pong`, `close`). `PipeEvents = {push, packet, lost}`. `Waiting` holds a pending call.
 
 #### Constants
 `assignedPollMs` 2000, `matchPollMs` 1000, `pingRounds` 3, `webTransportTimeoutMs` 4000 (a network that blocks UDP takes the WebSocket after this), `clockSmoothing` 0.2, `defaultDelay` 0.1 seconds (how far behind the server others are drawn; the server allows a shot this far back), `inNode`.
@@ -553,7 +570,7 @@ Blends two rotations the short way (flips the sign if the dot product is negativ
 A clock that never jumps back: `performance.timeOrigin + performance.now()` in seconds.
 
 #### `socketPipe(socket, events)` (private)
-JSON WebSocket line. Each call has an id; the reply `{id, reply:{status, body}}` settles it (status 400 or more gives `AnsekaiError(body.error ?? "room_error", status)`). Messages without a reply go to `events.push`. On close, pending calls fail with `network_error` and `events.lost()`. `say` on a closed socket rejects with `room_not_found`. `input` and `pong` are fire-and-forget through `say`.
+JSON WebSocket line. Each call has an id; the reply `{id, reply:{status, body}}` settles it (status 400 or more gives `AnsekaiError(body.error ?? "room_error", status)`). Messages without a reply go to `events.push`, one that can not be read is dropped. On close, pending calls fail with `network_error` and `events.lost()`. `say` on a closed socket rejects with `room_not_found`. `input` and `pong` are fire-and-forget through `say`.
 
 #### `readReply(bytes)` (private)
 Reads a binary reply: skips one byte, then varint id, varint status, a value body.
@@ -595,7 +612,7 @@ Sends `message` (waits for the room to take it); the room code hears `ansekai.on
 Same without waiting, for inputs every frame; ignored if the room ended.
 
 #### `Room.syncSpawn(options)`
-Binary format only. Calls `sync.spawn` with defaults (capsule 0.4 radius, 1 height, maxSpeed 0 meaning no speed check, step 0.3, skin 0.08, position zero, rotation identity). Stores `{epoch:0, seq:0}` for the returned object number. Other clients hear `syncSpawned`.
+Binary format only. What the server checks a prefab with (shape, `maxSpeed`, `step`, `skin`) is set in the panel for the template of the room; what the client sends for them only counts on servers up to Ansekai 1.18. Calls `sync.spawn` with defaults (capsule 0.4 radius, 1 height, maxSpeed 0 meaning no speed check, step 0.3, skin 0.08, position zero, rotation identity). Stores `{epoch:0, seq:0}` for the returned object number. Other clients hear `syncSpawned`.
 
 #### `Room.syncDespawn(object)`
 `sync.despawn`, forgets it locally.
@@ -616,7 +633,7 @@ Called by `Rooms.join`. Opens the pipe with event callbacks (`push`, `packet`, `
 Rejects with `room_not_found` if ended or no pipe.
 
 #### `Room.clock(time, rtt)` (private)
-On a ping from the room, computes `sample = time + rtt/2 - local`; the first sample is taken as is, later ones move the offset by 20 percent (smoothing). Stores rtt and answers `pong` at once so the room can measure the next ping.
+Ignores a time that is not a finite number and takes such an rtt as null. On a ping from the room, computes `sample = time + rtt/2 - local`; the first sample is taken as is, later ones move the offset by 20 percent (smoothing). Stores rtt and answers `pong` at once so the room can measure the next ping.
 
 #### `Room.changeState(change)` (private)
 A full change clears the Map; removes keys; sets values; fires `state` listeners.
@@ -670,13 +687,13 @@ Region is the given or `nearestRegion()`. Remembers the current room id as `befo
 `/api/rooms/regions`, returns regions and the default.
 
 #### `Rooms.nearestRegion()`
-Pings each region's probe (`this.http.url` when the probe is an empty string; skipped when null) and returns the fastest; the default when nothing answers. With fewer than two regions it does no pinging and returns the name of the first region (or the default if the list is empty).
+Pings each region's probe (`this.http.url` when the probe is an empty string; skipped when null or when `serverAddress` refuses it) and returns the fastest; the default when nothing answers. With fewer than two regions it does no pinging and returns the name of the first region (or the default if the list is empty).
 
 #### `Rooms.join(roomId, options)`
-Format defaults to binary. POST `/api/rooms/join` gives a ticket, server url, room info and WebTransport info. For a room on another server the target options point there (storage undefined). `room.attach` then picks the road: TCP/UDP link in Node if `keyExchange` is `tls` and `linkCipher` accepts the cipher; WebTransport when the mode asks for it, format is binary, info is present and available, with a 4 second timeout (on failure it gets a new ticket because the first was used); otherwise a WebSocket at `/api/socket?ticket=...` with the binary or JSON pipe. Returns the `Room`. The `/api/rooms/join` call itself always goes to the SDK's current server (`this.http`); only the link, WebTransport and WebSocket connections use the room's own server.
+Format defaults to binary. POST `/api/rooms/join` gives a ticket, server url, room info and WebTransport info. For a room on another server its address goes through the rule of `serverAddress` (`invalid_url` when it does not count, the ticket goes nowhere) and the target options point there (`fixed`, that server names no home). `room.attach` then picks the road: TCP/UDP link in Node if `keyExchange` is `tls` and `linkCipher` accepts the cipher; WebTransport when the mode asks for it, format is binary, info is present and available, with a 4 second timeout (on failure it gets a new ticket because the first was used); otherwise a WebSocket at `/api/socket?ticket=...` with the binary or JSON pipe. Returns the `Room`. The `/api/rooms/join` call itself always goes to the SDK's current server (`this.http`); only the link, WebTransport and WebSocket connections use the room's own server.
 
 #### `Rooms.onAssigned(listener)`
-Polls `current()` every 2 seconds; calls the listener when a new room id shows up. Failed checks are ignored. Returns a stop function.
+Polls `current()` every 2 seconds; calls the listener when a new room id shows up. Failed checks are ignored, a listener that throws is reported and the polling goes on. Returns a stop function.
 
 #### `Rooms.state()` (private)
 `/api/rooms/current`, `{room, waiting}`.
@@ -716,10 +733,10 @@ A list of `{time, value}` kept sorted.
 How long history stays.
 
 #### `Timeline.push(time, value)`
-Inserts in order (an older snapshot is placed in its place), then drops entries older than newest minus the kept time, but always keeps at least 2.
+Drops a snapshot whose time is not a finite number. Inserts in order (an older snapshot is placed in its place), then drops entries older than newest minus the kept time, but always keeps at least 2.
 
 #### `Timeline.at(time)`
-Null when empty. Before the first or after the last, both sides are that one (amount 0 or 1). Otherwise the two around it and the fraction between.
+Null when empty. Before the first or after the last, both sides are that one (amount 0 or 1); a time that is not a number gives the last. Otherwise the two around it and the fraction between.
 
 #### `Timeline.latest()`
 Newest value or null.
@@ -747,7 +764,7 @@ Empties.
 | `headerSize`/`tagSize` (link.ts) | 25 / 16 | Self packet header/tag |
 | `resendMs` | 250 | UDP resend |
 | Session key | `ansekai.<gameKey>.session` | saved session |
-| Home key | `ansekai.home.<gameKey>` | remembered home |
+| Home key | `ansekai.<gameKey>.home` | `{origin, home}`: the remembered home and the address it belongs to |
 | Content key | `ansekai.content.<gameKey>.<language>` | saved content |
 | Limits in messages | value 12 KB, 100 keys, 32 subscriptions, key 1 to 128 chars, link life 1 s to 7 days | enforced by the server |
 
@@ -755,7 +772,7 @@ Empties.
 
 - `Auth.currentPlayer` is null until the saved session has been read. Call `await client.auth.token()` or use `onChange` first.
 - A expired session shows up only when the server says so (`token_expired`); `restore` does not check dates.
-- `locate` runs once per client; a wrong first answer is fixed by a 421 or by `forgetHome` after a network failure.
+- `locate` runs once per client and asks the address the game was given every time, so a wrong note lives until the next start at most. While the game runs, a 421 or a home that stops answering moves it.
 - `Rooms.join` tickets are single use; that is why the WebTransport fallback asks for a new one.
 - `link.ts` must never be imported statically from code that a browser bundle reaches; keep the dynamic import with the ignore comments.
 - Do not call `Room.syncMove` in the JSON format; it returns false.

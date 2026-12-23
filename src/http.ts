@@ -10,56 +10,135 @@ export type HttpOptions = {
   fetch: typeof globalThis.fetch;
   storage?: SessionStorage | undefined;
   located?: Promise<void> | undefined;
+  asking?: Promise<void> | undefined; // The address the game was given is being asked again
+  fixed?: boolean; // The server of one room, the calls stay on it and it names no home
 };
 
-const homeKey = (options: HttpOptions) => `ansekai.home.${options.gameKey}`;
+const knownHomeWaitMs = 3000; // How long a start waits for the address the game was given when the device knows a home
 
-// Every game lives on one server for life, the SDK asks once where and remembers it on the device
+const homeKey = (options: HttpOptions) => `ansekai.${options.gameKey}.home`;
+const oldHomeKey = (options: HttpOptions) => `ansekai.home.${options.gameKey}`; // The note of older versions, it didn't say whose home it is
+
+// The address of a server that an answer or the device names, null for one that doesn't count: only http and https without a user in it,
+// and a game that was given an https address never goes on over plain http
+export function serverAddress(options: HttpOptions, value: unknown): string | null {
+  try {
+    const address = new URL(value as string);
+    const insecure = address.protocol === "http:" && new URL(options.origin, globalThis.location?.href).protocol !== "https:";
+
+    if (typeof value !== "string" || address.username || address.password || (address.protocol !== "https:" && !insecure)) {
+      return null;
+    }
+
+    return `${address.origin}${address.pathname}`.replace(/\/+$/, "");
+  } catch {
+    return null;
+  }
+}
+
+// Every game lives on one server for life, the SDK asks where at every start and remembers it on the device for a start that gets no answer
 export function locate(options: HttpOptions): Promise<void> {
-  options.located ??= (async () => {
-    const remembered = await options.storage?.get(homeKey(options));
-
-    if (remembered) {
-      options.url = remembered;
-      return;
-    }
-
-    try {
-      const response = await options.fetch(`${options.origin}/api/network/home`, {
-        headers: { "X-Ansekai-Key": options.gameKey },
-        signal: AbortSignal.timeout(options.timeoutMs),
-      });
-      const body = response.ok ? ((await response.json()) as { home?: string }) : null;
-
-      if (body?.home) {
-        await moveHome(options, body.home);
-      }
-    } catch {
-      // A server from before networks or one that is down, the calls stay on the address the game was given
-    }
-  })();
+  options.located ??= ask(options);
 
   return options.located;
 }
 
-// A server said that the game lives elsewhere
-export async function moveHome(options: HttpOptions, home: string): Promise<void> {
-  options.url = home.replace(/\/+$/, "");
-  await options.storage?.set(homeKey(options), options.url);
+// What the address the game was given says replaces what the device remembers, without an answer the home that was known stays
+async function ask(options: HttpOptions): Promise<void> {
+  const known = options.url === options.origin ? await remembered(options) : options.url;
+  let home = known ?? options.origin;
+
+  try {
+    const response = await options.fetch(`${options.origin}/api/network/home`, {
+      headers: { "X-Ansekai-Key": options.gameKey },
+      cache: "no-store",
+      signal: AbortSignal.timeout(known ? Math.min(options.timeoutMs, knownHomeWaitMs) : options.timeoutMs),
+    });
+    const body = response.ok ? ((await response.json()) as { home?: unknown } | null) : null;
+
+    // Empty is a server that holds the game itself, a server from before networks doesn't know the question
+    home = response.status === 404 || body?.home === "" ? options.origin : (serverAddress(options, body?.home) ?? home);
+  } catch {
+    // It is down, the calls go to the home the device knows or stay on the address the game was given
+  }
+
+  options.url = home;
+
+  if (home !== (known ?? options.origin)) {
+    await remember(options);
+  }
 }
 
-// A remembered home that doesn't answer may be a stale note, the next call asks again
-async function forgetHome(options: HttpOptions): Promise<boolean> {
+// The home the device knows, one that belongs to another address is dropped
+async function remembered(options: HttpOptions): Promise<string | null> {
+  const text = await options.storage?.get(homeKey(options));
+
+  await options.storage?.remove(oldHomeKey(options));
+
+  if (!text) {
+    return null;
+  }
+
+  let note = null as { origin?: unknown; home?: unknown } | null;
+
+  try {
+    note = JSON.parse(text) as typeof note;
+  } catch {
+    // Not a note of the SDK
+  }
+
+  const home = note?.origin === options.origin ? serverAddress(options, note.home) : null;
+
+  if (!home) {
+    await options.storage?.remove(homeKey(options));
+  }
+
+  return home;
+}
+
+async function remember(options: HttpOptions): Promise<void> {
   if (options.url === options.origin) {
+    await options.storage?.remove(homeKey(options));
+  } else {
+    await options.storage?.set(homeKey(options), JSON.stringify({ origin: options.origin, home: options.url }));
+  }
+}
+
+// A server said that the game lives elsewhere, true when the call has another server to go to
+// Only the address the game was given and the home it has now are asked where it lives, what any other server says doesn't count
+export async function moveHome(options: HttpOptions, server: string, home: unknown): Promise<boolean> {
+  if (options.fixed) {
     return false;
   }
 
-  await options.storage?.remove(homeKey(options));
-  options.url = options.origin;
-  options.located = undefined;
-  await locate(options);
+  // The home changed while the call was on its way, it goes to the new one
+  if (server !== options.url && server !== options.origin) {
+    return true;
+  }
+
+  const address = serverAddress(options, home);
+
+  if (!address) {
+    return false;
+  }
+
+  options.url = address;
+  await remember(options);
 
   return true;
+}
+
+// A home that doesn't answer may be a stale note, the address the game was given is asked again: true when the game lives elsewhere now
+async function askAgain(options: HttpOptions, silent: string): Promise<boolean> {
+  if (!options.fixed && options.url === silent && silent !== options.origin) {
+    options.asking ??= ask(options).finally(() => {
+      options.asking = undefined;
+    });
+
+    await options.asking;
+  }
+
+  return options.url !== silent;
 }
 
 const maxBusyTries = 3;
@@ -96,6 +175,7 @@ export async function request<Result>(
 ): Promise<Result> {
   await locate(options);
 
+  const server = options.url;
   const headers: Record<string, string> = { "X-Ansekai-Key": options.gameKey };
 
   if (call.body !== undefined) {
@@ -109,14 +189,14 @@ export async function request<Result>(
   let response: Response;
 
   try {
-    response = await options.fetch(`${options.url}${path}`, {
+    response = await options.fetch(`${server}${path}`, {
       method: call.method,
       headers,
       body: call.body === undefined ? null : JSON.stringify(call.body),
       signal: AbortSignal.timeout(options.timeoutMs),
     });
   } catch (error) {
-    if (!retried && (await forgetHome(options))) {
+    if (!retried && (await askAgain(options, server))) {
       return request(options, path, call, onProtocol, onLane, onFiles, true, busyTries);
     }
 
@@ -142,12 +222,10 @@ export async function request<Result>(
     onFiles?.(files);
   }
 
-  const body = (await response.json().catch(() => null)) as { error?: string; retryAfter?: number; home?: string } | null;
+  const body = (await response.json().catch(() => null)) as { error?: string; retryAfter?: number; home?: unknown } | null;
 
   // The game lives on another server, the call goes there once
-  if (response.status === 421 && body?.home && !retried) {
-    await moveHome(options, body.home);
-
+  if (response.status === 421 && !retried && (await moveHome(options, server, body?.home))) {
     return request(options, path, call, onProtocol, onLane, onFiles, true, busyTries);
   }
 

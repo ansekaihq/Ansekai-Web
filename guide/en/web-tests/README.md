@@ -55,11 +55,14 @@ Paths below are as written in the part files. The "tests" rows are in `test/`, t
 | `test/data.test.mjs` | data and plugins modules | [part-2.md](part-2.md#testdatatestmjs--the-data-module-and-the-plugins-module) |
 | `test/files.test.mjs` | storage module (files) | [part-2.md](part-2.md#testfilestestmjs--the-storage-module-files) |
 | `test/home.test.mjs` | finding the game's home server | [part-2.md](part-2.md#testhometestmjs--finding-the-games-home-server) |
+| `test/link.test.mjs` | TCP and UDP links against a server of the test | [part-2.md](part-2.md#testlinktestmjs--tcp-and-udp-links-against-a-server-of-the-test) |
 | `test/live.test.mjs` | tests on a real server (skipped unless env is set) | [part-2.md](part-2.md#testlivetestmjs--tests-against-a-real-server-skipped-unless-set) |
 | `test/move.mjs` | by-hand script, not run by npm test | [part-2.md](part-2.md#testmovemjs--a-by-hand-script-not-an-automatic-test) |
 | `test/realtime.test.mjs` | realtime module over a fake WebSocket | [part-2.md](part-2.md#testrealtimetestmjs--the-realtime-module-over-a-fake-websocket) |
 | `test/rooms.test.mjs` | rooms module (matching) | [part-2.md](part-2.md#testroomstestmjs--the-rooms-module-matching) |
 | `test/timeline.test.mjs` | Timeline, Room clock and the binary wire format | [part-2.md](part-2.md#testtimelinetestmjs--timeline-room-clock-and-the-binary-wire-format) |
+| `test/websocket.test.mjs` | ping and broken messages on a WebSocket | [part-2.md](part-2.md#testwebsockettestmjs--the-websocket-of-the-runtime-against-a-raw-server) |
+| `test/webtransport.test.mjs` | the pipe of a room over WebTransport | [part-2.md](part-2.md#testwebtransporttestmjs--the-pipe-of-a-room-over-a-session-in-memory) |
 
 Other files in `examples/` (HTML, CSS, example READMEs, the Kumi graphs `arena.kumi.json` and `profile.kumi.json`) are not covered line by line (unclear: they are outside the part files). The whole story is in two files: [part-1.md](part-1.md) (examples) and [part-2.md](part-2.md) (renderer and tests). Each has sections "Settings, constants and limits", "Things that bite" and "How to change it".
 

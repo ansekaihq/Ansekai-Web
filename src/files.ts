@@ -254,10 +254,11 @@ export class Storage {
   private async fetch(path: string, init: RequestInit, retried = false): Promise<Response> {
     await locate(this.http);
 
+    const server = this.http.url;
     let response: Response;
 
     try {
-      response = await this.http.fetch(`${this.http.url}${path}`, init);
+      response = await this.http.fetch(`${server}${path}`, init);
     } catch (error) {
       throw new AnsekaiError(error instanceof DOMException && error.name === "AbortError" ? "aborted" : "network_error");
     }
@@ -273,11 +274,9 @@ export class Storage {
 
     // The game lives on another server, a body that is a stream can't be sent twice so only a download follows it
     if (response.status === 421 && !retried && !(init.body instanceof ReadableStream)) {
-      const body = (await response.json().catch(() => null)) as { home?: string } | null;
+      const body = (await response.clone().json().catch(() => null)) as { home?: unknown } | null;
 
-      if (body?.home) {
-        await moveHome(this.http, body.home);
-
+      if (await moveHome(this.http, server, body?.home)) {
         return this.fetch(path, init, true);
       }
     }

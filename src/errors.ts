@@ -53,6 +53,8 @@ const messages: Record<string, string> = {
   invalid_range: "This range is outside of the file.",
   storage_failed: "The server couldn't reach its disk, try again.",
   aborted: "The transfer was stopped.",
+  wrong_home: "This game lives on another server, and this client can't go there.",
+  invalid_url: "The server named an address this client doesn't go to.",
   network_error: "Can't reach the server.",
   timeout: "The server took too long to answer.",
 };

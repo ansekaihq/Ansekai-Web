@@ -110,6 +110,7 @@ export class Content {
   private async fetch(language: string, etag: string, retried = false): Promise<Kept | null> {
     await locate(this.http);
 
+    const server = this.http.url;
     const headers: Record<string, string> = { "X-Ansekai-Key": this.http.gameKey };
 
     if (etag) {
@@ -119,7 +120,7 @@ export class Content {
     let response: Response;
 
     try {
-      response = await this.http.fetch(`${this.http.url}/api/content?${new URLSearchParams({ language })}`, {
+      response = await this.http.fetch(`${server}/api/content?${new URLSearchParams({ language })}`, {
         headers,
         cache: "no-store",
         signal: AbortSignal.timeout(this.http.timeoutMs),
@@ -132,12 +133,10 @@ export class Content {
       return null;
     }
 
-    const body = (await response.json().catch(() => null)) as (Bundle & { error?: string; home?: string }) | null;
+    const body = (await response.json().catch(() => null)) as (Bundle & { error?: string; home?: unknown }) | null;
 
     // The game lives on another server, the call goes there once
-    if (response.status === 421 && body?.home && !retried) {
-      await moveHome(this.http, body.home);
-
+    if (response.status === 421 && !retried && (await moveHome(this.http, server, body?.home))) {
       return this.fetch(language, etag, true);
     }
 

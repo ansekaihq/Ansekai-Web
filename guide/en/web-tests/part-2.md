@@ -4,7 +4,7 @@
 
 Some words first. **Ansekai** is the game backend: one server (the **main**) plus other servers called **nodes**. Each game lives on one of them, its **home**. **Tsunagi** is the io_uring network engine under Ansekai. A **module** is one service of the backend (auth, data, cache, storage, realtime, rooms, plugins, content). A **room** is a small live match run by the server. A **plugin** is a Luau script on the server that a client can call by name. The **Web SDK** (`@ansekai/web`, repo Ansekai-Web) is the JavaScript client library. `createClient` builds a client. A **connection** is the road a module's calls travel on: plain `http`, `websocket`, `webtransport`, or in Node `tcp`/`udp`.
 
-This part has two kinds of files. First, `examples/open-world/world.js`: the three.js drawing half of the "Isles" demo (a small multiplayer island game). It draws only. Everything that talks to Ansekai is in `app.js` next to it. Second, the test files in `test/`, in alphabetical order: `auth`, `browser`, `cache`, `content`, `data`, `files`, `home`, `live`, `move.mjs`, `realtime`, `rooms`, `timeline`. They check the SDK without a real server by handing `createClient` a fake `fetch` (or a fake WebSocket) that returns canned answers.
+This part has two kinds of files. First, `examples/open-world/world.js`: the three.js drawing half of the "Isles" demo (a small multiplayer island game). It draws only. Everything that talks to Ansekai is in `app.js` next to it. Second, the test files in `test/`, in alphabetical order: `auth`, `browser`, `cache`, `content`, `data`, `files`, `home`, `link`, `live`, `move.mjs`, `realtime`, `rooms`, `timeline`, `websocket`, `webtransport`. They check the SDK without a real server by handing `createClient` a fake `fetch` (or a fake WebSocket) that returns canned answers.
 
 All test files import from `../dist/index.js` (or `dist/wire.js`, `dist/transport.js`, `dist/errors.js`). That is the compiled output, so you must build first. `npm test` runs `tsc && node --test "test/*.test.mjs"`. Note that `move.mjs` does not end in `.test.mjs`, so it is never picked up by `npm test`.
 
@@ -319,19 +319,47 @@ Without login, rejects `not_signed_in`. With login: `upload(bytes, {name, access
 Does not use `alone`; `network(servers)` is a fake of several servers keyed by origin and records `origin+path` of every call. A server missing from the map throws `TypeError("fetch failed")` (like a dead server).
 
 #### `the client asks where its game lives and goes there`
-First `GET /api/network/home` on the given address, then login on the returned home; home is saved in storage under `ansekai.home.key` (`ansekai.home.<gameKey>`) without a trailing slash.
+First `GET /api/network/home` on the given address, then login on the returned home; home is saved in storage under `ansekai.key.home` (`ansekai.<gameKey>.home`) with the address the game was given, without a trailing slash.
 
-#### `a remembered home is used without asking`
-With a saved home, no lookup call is made.
+#### `a remembered home works while the address the game was given is down`
+The lookup fails, the call goes to the saved home and the note stays.
+
+#### `a new start asks again and what the address the game was given says replaces the remembered home`
+A saved home is replaced by the one of the answer; an empty `home` or a 404 sends the calls to the given address and the note goes.
+
+#### `a note of another address, of an older version or of another shape isn't used`
+Such notes are removed and the calls stay on the given address.
+
+#### `an address counts only as http or https without a user, and as https when the game was given https`
+`serverAddress` with good and bad values.
+
+#### `a home over plain http doesn't count for a game that was given https`
+In the lookup, in the 421 of a call and in the one of content: no request leaves for it, the error is `wrong_home`.
+
+#### `the server of a room names no home`
+A 421 of options with `fixed` moves nothing.
 
 #### `a server that says the game is elsewhere sends the call there once`
 Lookup is 404, then the login gets 421 `wrong_home` with `home`; the call is repeated once on that home.
 
-#### `a remembered home that doesn't answer is asked about again`
-Saved home is dead: the call fails, the client asks the original address for the home, retries there, and updates the saved value.
+#### `a home that stops answering is asked about again and the call goes to the new one`
+The home dies while the game runs: the call fails, the client asks the original address for the home, retries there, and updates the saved value.
+
+#### `a home that misses one call is kept while the address the game was given is down`
+Neither answers once: the error is `network_error`, the note stays and the next call goes to the home.
 
 #### `a game of the main stays on the address it was given`
 An empty `home` means the game lives on main: the client stays on the given address.
+
+### `test/link.test.mjs` — TCP and UDP links against a server of the test
+
+`Peer` is the server side of a session: `seal(counter, kind, id, body)` makes a packet with any counter, `open` reads one of the client, `http(ports)` gives the options whose fetch hands the session out.
+
+#### `a packet of the server counts once over udp, a late one still counts`
+Counters 1, 3, 2, 3, 2, 1, 0, 70, 7, 6, 7, 71: each counts once, 6 is 64 behind 70 and too late.
+
+#### `a message that can't be read ends neither the link nor the process, a length no packet has ends the link`
+Broken JSON, noise and a reply without a body over TCP: the next change still arrives. A frame of 4 GiB closes the link and `lost` is called.
 
 ### `test/live.test.mjs` — tests against a real server (skipped unless set)
 
@@ -404,6 +432,15 @@ Same refusal naming `udp`, which a Node client cannot reach here: the call is no
 #### `a join that is refused gives its code`
 409 `room_full`.
 
+#### `a room on an address that doesn't count isn't joined, its ticket goes nowhere`
+`http`, a user in the address and `wss` for a game on `https`: `invalid_url`, and no request to that host.
+
+#### `a region is only measured at an address that counts`
+A probe over plain `http` is skipped, the region with an `https` probe wins.
+
+#### `a listener that throws stops neither the others nor the wait for a room`
+`auth.onChange` and `onAssigned` with a listener that throws: the login and the other listener work, the errors go to `console.error`.
+
 #### `onAssigned tells about a room once`
 It polls `/api/rooms/current` (the test waits 2100 ms, so the poll gap is at most about 2 seconds, unclear: exact value is in the SDK source). When a room appears, the callback hears it once; stop ends it.
 
@@ -420,6 +457,9 @@ Imports `Room`, `Timeline`, `Vector3`, `lerp` and, from `dist/wire.js`, `WireRea
 #### `a timeline gives the two snapshots around a time`
 `at(t)` returns null when empty; snapshots can be pushed out of order (they are kept sorted); `at(10.15)` gives `before`, `after` and `amount` so that `lerp` gives 3; before the first time it returns the first, after the last the last; `latest()` is the newest.
 
+#### `a time that is no number has no place in a timeline`
+`NaN` and `Infinity` are not kept, `at(NaN)` gives the last snapshot.
+
 #### `a timeline keeps a second`
 Pushing times 0..3 in steps of 0.5 leaves `at(0).before` equal to 2: old snapshots older than about one second are dropped.
 
@@ -429,6 +469,21 @@ A `room.ping` event with the server time sets `serverTime()` (here 100 s ahead) 
 #### `the binary format carries every value and a vector`
 `WireWriter().value(...)` then `WireReader.value()` round-trips text (with non-ASCII), negative ints, floats, a big number, an array with booleans and null, and a `Vector3` (still an instance).
 
+#### `a number of the binary format that never ends, or is longer than the packet, is refused`
+Varints of more than 10 bytes throw, so does a text longer than the packet; whole numbers up to 2^53 still pass.
+
+#### `a broken packet of the state changes nothing and the next one counts`
+A broken change throws, the same change sent again is taken.
+
+#### `a ping without a number moves no clock`
+A ping whose time is `NaN` is ignored and gets no pong.
+
+#### `a snapshot with a place that is no number isn't drawn`
+The object stays where it was until a good snapshot comes.
+
+#### `a listener of a room that throws stops no other`
+Both messages reach the second listener.
+
 #### `a room keeps its state from binary changes, a key comes once and then as a number`
 In binary format the first state packet defines key names (`varint` index plus text) and later packets use only the number. Full state sets the map; a delta set/remove updates it; the `state` event gives `{set, removed, full, time}`. A JSON room gets the same with names.
 
@@ -437,6 +492,21 @@ In binary format the first state packet defines key names (`varint` index plus t
 
 #### `over datagrams a late change is dropped and every change is acked`
 Sequence 1, 3, 2: state keeps 80 (the late seq 2 is ignored) and acks are sent for 1 and 3 only.
+
+### `test/websocket.test.mjs` — the WebSocket of the runtime against a raw server
+
+#### `a quiet socket answers the ping of the server, and a message that can't be read doesn't end it`
+A small HTTP server upgrades by hand and sends a ping frame: the `WebSocket` of Node answers with a pong of the same bytes, without any call of the SDK. Broken JSON and `null` are dropped, the change after them arrives.
+
+### `test/webtransport.test.mjs` — the pipe of a room over a session in memory
+
+`Session` stands in for `WebTransport`; the test writes on its stream and in its datagrams.
+
+#### `a packet that can't be read drops alone, on the stream and in datagrams`
+Two broken packets on the stream and one datagram, the good ones after them arrive and the session stays.
+
+#### `a length no packet has ends the session`
+A length of 2^62 closes the session and calls `lost` once.
 
 ## Settings, constants and limits
 

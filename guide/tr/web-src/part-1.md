@@ -19,7 +19,7 @@ new Ansekai({url, gameKey})            client.ts
  
 client.auth.login(...)
    -> Connection.send({method:"auth.login"})  -> HTTP request()  -> http.ts
-        -> locate(): ask /api/network/home once, remember home
+        -> locate(): her açılışta /api/network/home'a sor, home'u hatırla
         -> fetch POST, headers X-Ansekai-Key / Authorization
         -> reads X-Ansekai-Protocol etc. to learn the best road
    <- {token, player, expiresAt}  Auth saves it in SessionStorage
@@ -109,7 +109,7 @@ Restore'u bekler (eski kayıtlı bir oturum yeni olanın üzerine sonradan yazma
 Oturumu temizler, depolama anahtarını siler, duyurur.
 
 #### `Auth.announce()` (özel)
-Her dinleyiciyi `currentPlayer` ile çağırır.
+Her dinleyiciyi `currentPlayer` ile, `tell` üzerinden çağırır.
 
 #### `Auth.restore()` (özel)
 Bir kez çalışır (`??=` promise'i önbelleğe alır). Kayıtlı JSON'u okur; bozuk JSON silinir. Son kullanma tarihini kontrol etmez; kararı sunucu verir.
@@ -214,7 +214,7 @@ Tüm metinler / tüm yapılandırma değerleri (yüklemeden önce boş nesneler)
 Kayıtlı JSON'u ayrıştırır; yalnızca bir etag'i ve metinli bir bundle'ı varsa döndürür, yoksa null (ayrıştırma hatalarında da).
 
 #### `Content.fetch(language, etag, retried = false)` (özel)
-`locate`, sonra `X-Ansekai-Key` başlığıyla ve etag varsa `If-None-Match` ile, `cache: "no-store"` ve bir zaman aşımıyla GET `/api/content?language=...`. Ağ hatası `timeout` veya `network_error` olur. 304 null döndürür. `home` alanlı 421'de `moveHome` çağırır ve bir kez yeniden dener. Başarısız (ok olmayan) cevap `AnsekaiError(body.error ?? "server_error", status)` verir. Başarıda, ETag başlığından zayıf önek `W/` ve tırnaklar çıkarılmış olarak `{etag, bundle}` döndürür.
+`locate`, sonra `X-Ansekai-Key` başlığıyla ve etag varsa `If-None-Match` ile, `cache: "no-store"` ve bir zaman aşımıyla GET `/api/content?language=...`. Ağ hatası `timeout` veya `network_error` olur. 304 null döndürür. 421'de `moveHome` çağırır ve o öyle derse bir kez yeniden dener. Başarısız (ok olmayan) cevap `AnsekaiError(body.error ?? "server_error", status)` verir. Başarıda, ETag başlığından zayıf önek `W/` ve tırnaklar çıkarılmış olarak `{etag, bundle}` döndürür.
 
 ### `src/data.ts` — Player Data, oyuncuya özel anahtar/değer deposu
 
@@ -251,7 +251,7 @@ Kayıtlı JSON'u ayrıştırır; yalnızca bir etag'i ve metinli bir bundle'ı v
 ### `src/errors.ts` — SDK'nın fırlattığı tüm hatalar
 
 #### `messages` (sabit)
-Hata kodundan insan cümlesine bir harita (örneğin `invalid_key`, `email_taken`, `token_expired`, `rate_limited`, `busy`, `version_conflict`, `file_not_found`, `link_expired`, `network_error`, `timeout`). Listede olmayan bir kod `The server said <code>.` alır. Sunucunun gönderebileceği her kod haritada yoktur; `room_not_found` gibi oda kodları yedek cümleyi kullanır. Not: `link.ts` içinde fırlatılan `unsupported_encryption` kodu da haritada yoktur.
+Hata kodundan insan cümlesine bir harita (örneğin `invalid_key`, `email_taken`, `token_expired`, `rate_limited`, `busy`, `version_conflict`, `file_not_found`, `link_expired`, `network_error`, `timeout`, bu istemcinin gidemeyeceği bir home için `wrong_home`, sayılmayan bir adresteki oda için `invalid_url`). Listede olmayan bir kod `The server said <code>.` alır. Sunucunun gönderebileceği her kod haritada yoktur; `room_not_found` gibi oda kodları yedek cümleyi kullanır. Not: `link.ts` içinde fırlatılan `unsupported_encryption` kodu da haritada yoktur.
 
 #### `AnsekaiError` (sınıf, `Error`'ı genişletir)
 Alanlar: `code` (programlar için), `status` (HTTP durumu, yoksa 0), `retryAfter` (saniye, yoksa 0) ve isteğe bağlı `protocol`, `browser`, `lane` (sunucunun reddedilen bir çağrıya ekleyebileceği ipuçları: modülün istediği bağlantı, bir tarayıcının TCP/UDP yerine ne kullandığı, kendine ait bir yol). `name` `"AnsekaiError"`'dır. `message` insanlar içindir. Her modül tarafından fırlatılır; `error.code`'a bakın.
@@ -324,24 +324,33 @@ Başlıkları kurar, içerik tipini seçer (verilmişse o, yoksa dizgeler için 
 `X-Ansekai-Key` ve oturum açıksa `Authorization: Bearer`.
 
 #### `Storage.fetch(path, init, retried)` (özel)
-`locate`, fetch. Başarısızlık `aborted` (AbortError) veya `network_error` olur. `X-Ansekai-Files` (`setFileRoad`) ve `X-Ansekai-Protocol`/`X-Ansekai-Browser` (`hint`) başlıklarını okur. `home` içeren 421'de eve taşınır ve bir kez yeniden dener; gövde bir akışsa (stream) denemez (iki kez gönderilemez). Başarısız cevap `AnsekaiError` olur.
+`locate`, fetch. Başarısızlık `aborted` (AbortError) veya `network_error` olur. `X-Ansekai-Files` (`setFileRoad`) ve `X-Ansekai-Protocol`/`X-Ansekai-Browser` (`hint`) başlıklarını okur. 421'de `moveHome` öyle derse bir kez yeniden dener; gövde bir akışsa (stream) denemez (iki kez gönderilemez). Başarısız cevap `AnsekaiError` olur.
 
 ### `src/http.ts` — HTTP altyapısı, home araması ve yeniden denemeler
 
 #### `HttpOptions` (tip)
-`url` (geçerli sunucu; bilindiğinde home), `origin` (oyuna verilen adres), `gameKey`, `timeoutMs`, `fetch`, isteğe bağlı `storage`, isteğe bağlı `located` (aramanın promise'i).
+`url` (geçerli sunucu; bilindiğinde home), `origin` (oyuna verilen adres), `gameKey`, `timeoutMs`, `fetch`, isteğe bağlı `storage`, isteğe bağlı `located` (aramanın promise'i) ve `asking` (origin'e yeniden soruluyor), `fixed` (tek bir odanın sunucusu, çağrılar onda kalır).
 
-#### `homeKey(options)` (özel)
-`ansekai.home.<gameKey>`.
+#### `homeKey(options)`, `oldHomeKey(options)` (özel)
+`ansekai.<gameKey>.home`, yani `{origin, home}` notu. Eski anahtar `ansekai.home.<gameKey>` yalnızca bir adres tutuyordu; silinir ve hiç okunmaz.
+
+#### `serverAddress(options, value)`
+Bir sunucunun ya da cihazın söylediği her adresin kuralı: home'lar, başka sunucudaki odalar, bölge probe'ları. İçinde kullanıcı ya da parola olmayan bir `http` veya `https` adresi olarak ayrıştırılmalı, oyuna `https` adres verildiyse `https` olmalıdır. Adresi sorgusu, hash'i ve sondaki eğik çizgileri olmadan döndürür; sayılmıyorsa null.
 
 #### `locate(options)`
-Her options nesnesi için bir kez çalışır. Depolamada hatırlanan home varsa onu kullanır; yoksa GET `<origin>/api/network/home` yapar ve bir `home` cevaplanırsa `moveHome` çağırır. Her başarısızlık yok sayılır: ağlardan önceki bir sunucu ya da kapalı bir sunucu verilen adreste kalır. Her HTTP çağrısından önce çağrılır.
+Her options nesnesi için `ask`'i bir kez çalıştırır; her HTTP çağrısından önce beklenir.
 
-#### `moveHome(options, home)`
-`options.url`'yi ayarlar (sondaki eğik çizgiler kesilir) ve depolamada hatırlar. Sunucu bir `home` ile 421 cevapladığında çağrılır.
+#### `ask(options)` (özel)
+GET `<origin>/api/network/home` (`cache: "no-store"`). `serverAddress`'in kabul ettiği adres home olur; boş bir `home` ya da 404 (ağlardan önceki bir sunucu) oyuna verilen adres demektir. Sayılan bir cevap yoksa bilinen home kalır: kullanılan ya da açılışta hatırlanan. Bilinen bir home varken en fazla 3 saniye bekler (`knownHomeWaitMs`); böylece kapalı bir adres açılışı bekletmez.
 
-#### `forgetHome(options)` (özel)
-Url origin değilse hatırlanan home'u siler, origin'e geri döner, `located`'ı sıfırlar ve yeniden bulur. Bunu yaptıysa true döndürür. Cevap vermeyen hatırlanmış bir home, bayat bir not olabilir.
+#### `remembered(options)`, `remember(options)` (özel)
+Notu okur ve yazar. Başka bir origin'in notu ya da sayılmayan bir adres taşıyan not silinir.
+
+#### `moveHome(options, server, home)`
+`server` 421 cevapladığında çağrılır. Çağrının gideceği başka bir sunucu varsa true döndürür. Yalnızca origin ve geçerli home dinlenir; çağrı yoldayken home değiştiyse çağrı yenisine gider. Tek bir odanın sunucusu (`fixed`) asla home söylemez.
+
+#### `askAgain(options, silent)` (özel)
+`silent` home'u cevap vermediğinde origin'e yeniden sorulur (aynı anda tek soru). Oyun artık başka yerdeyse true döndürür, çağrı o zaman bir kez oraya gider. Origin aynı home'u söylerse ya da o da cevap vermezse home ve notu kalır, çağrı başarısız olur.
 
 #### `maxBusyTries`
 3.
@@ -356,7 +365,7 @@ Bir zamanlayıcıdan sonra çözülen bir promise.
 Bir listeden yalnızca `"webtransport"` ve `"websocket"` değerlerini tutar; dizi değilse ya da hiçbir şey kalmazsa undefined. `files.ts` ve `request` tarafından kullanılır.
 
 #### `request(options, path, call, onProtocol?, onLane?, onFiles?, retried = false, busyTries = 0)`
-HTTP için tek kapı. Adımlar: `locate`; `X-Ansekai-Key` başlıkları, gövde varsa JSON içerik tipi, bearer token; zaman aşımlı fetch. Fetch hata fırlatırsa: henüz yeniden denenmediyse ve `forgetHome` unuttuğunu söylüyorsa bir kez yeniden dener; değilse `timeout` veya `network_error`. Başlıkları okur: `X-Ansekai-Protocol` (websocket/webtransport/tcp/udp'den biriyse `X-Ansekai-Browser` ile `onProtocol` çağırır), `X-Ansekai-Lane`, `X-Ansekai-Files`. JSON gövdeyi ayrıştırır (başarısızlıkta null). `home` içeren 421: `moveHome` ve bir kez yeniden dene. `busy` hatalı 503: `retryAfter` (veya 1 saniye) çarpı rastgele 0.5 ile 1.5 kadar bekler, sonra en fazla 3 kez yeniden dener (rastgele dağılım, bir kalabalığın hepsinin birden dönmesini engeller). `retryAfter`, `body.retryAfter`'dır, yoksa sayı olarak `Retry-After` başlığı, yoksa 0. Başarısız cevap: `AnsekaiError(body.error ?? "server_error", status, retryAfter)` fırlatır. Aksi halde gövdeyi döndürür. Çağıranlar: `httpTransport` (bölüm 2), `Rooms.call`, `link.ts openSession`.
+HTTP için tek kapı. Adımlar: `locate`; `X-Ansekai-Key` başlıkları, gövde varsa JSON içerik tipi, bearer token; zaman aşımlı fetch. Fetch hata fırlatırsa: henüz yeniden denenmediyse ve `askAgain` başka bir home bulduysa orada bir kez yeniden dener; değilse `timeout` veya `network_error`. Başlıkları okur: `X-Ansekai-Protocol` (websocket/webtransport/tcp/udp'den biriyse `X-Ansekai-Browser` ile `onProtocol` çağırır), `X-Ansekai-Lane`, `X-Ansekai-Files`. JSON gövdeyi ayrıştırır (başarısızlıkta null). 421: `moveHome` gidilecek başka bir sunucu olduğunu söylerse bir kez yeniden dener. `busy` hatalı 503: `retryAfter` (veya 1 saniye) çarpı rastgele 0.5 ile 1.5 kadar bekler, sonra en fazla 3 kez yeniden dener (rastgele dağılım, bir kalabalığın hepsinin birden dönmesini engeller). `retryAfter`, `body.retryAfter`'dır, yoksa sayı olarak `Retry-After` başlığı, yoksa 0. Başarısız cevap: `AnsekaiError(body.error ?? "server_error", status, retryAfter)` fırlatır. Aksi halde gövdeyi döndürür. Çağıranlar: `httpTransport` (bölüm 2), `Rooms.call`, `link.ts openSession`.
 
 ### `src/index.ts` — herkese açık dışa aktarımlar
 
@@ -395,13 +404,13 @@ Açık bir çağrı: `resolve`, isteğe bağlı `raw` (ikili oda formatı için)
 Tek bir oturum için paketleri şifreler ve çözer.
 
 #### `Sealer.constructor(session)`
-Şifreyi bulur (bilinmiyorsa `unsupported_encryption` fırlatır), id'yi ve anahtarı hex'ten çevirir, anahtarı şifre boyutuna keser. Bir sayaç tutar (BigInt).
+Şifreyi bulur (bilinmiyorsa `unsupported_encryption` fırlatır), id'yi ve anahtarı hex'ten çevirir, anahtarı şifre boyutuna keser. Gönderdikleri için bir sayaç (BigInt), sunucu için de en yeni sayacı ve gerisindeki 64 paketin her birine bir bit tutar.
 
 #### `Sealer.seal(id, text)`
 Başlık: 1. bayt (sürüm), 16 bayt oturum id'si, 8 bayt sayaç (her pakette artar). Nonce, 4 sıfır bayt artı sayaçtır. Mesaj, istek türü, çağrı id'si (4 bayt) ve yüktür (payload); başlık doğrulanan veridir (AAD). Çıktı: başlık, şifreli metin, etiket.
 
 #### `Sealer.open(packet)`
-Çok kısaysa null verir. İlk baytı 1 olan nonce kullanır (böylece iki yön asla aynı nonce'u paylaşmaz; sunucu paketleri ilk nonce baytında 1 kullanırken istemciler 0 kullanır). Etiketi kontrol eder; her başarısızlık null verir (sessizce atılır). `{kind, id, body}` döndürür.
+Çok kısaysa null verir. İlk baytı 1 olan nonce kullanır (böylece iki yön asla aynı nonce'u paylaşmaz; sunucu paketleri ilk nonce baytında 1 kullanırken istemciler 0 kullanır). Etiketi kontrol eder; her başarısızlık null verir (sessizce atılır). Sonra `accept(counter)`: sunucunun her sayacı bir kez sayılır; UDP'de geç gelen bir paket, en yenisinin 64'ten az gerisindeyse yine sayılır. `{kind, id, body}` döndürür.
 
 #### `LinkTransport` (soyut sınıf, `Transport`'u uygular)
 TCP ve UDP'nin ortak kısmı. `pending` (çağrı id'sine göre harita), `events` ve 1'den başlayan bir sayaç `nextId` vardır.
@@ -428,7 +437,7 @@ JSON `{method, params, token}` bir istek olarak gider; `Answer`'ın bir promise'
 Zaman aşımlı (`AnsekaiError("timeout")`) bekleyen kaydı oluşturur; UDP için, çağrı sonuçlanana kadar her 250 ms'de aynı çağrıyı yeniden mühürleyip yazan bir yeniden gönderme aralığı kurar (her yeniden gönderimin yeni bir sayaçla yeniden mühürlediğine dikkat), sonra mühürlü paketi yazar.
 
 #### `LinkTransport.take(packet)`
-Paketi açar. Bir push (tür 3): ilk baytı 0x80 veya daha büyük olan yük, `pushBytes`'a giden ikili oda verisidir, aksi halde `push`'a giden metindir. Bir cevap (tür 2) bekleyen kaydı bulur; bilinmeyen id yok sayılır (bir yeniden gönderme iki kez cevaplanabilir). Baytlarla (`raw`) veya `toAnswer(text)` ile sonuçlanır.
+Paketi açar; okunamayan paket atılır (`readMessage`). Bir push (tür 3): ilk baytı 0x80 veya daha büyük olan yük, `pushBytes`'a giden ikili oda verisidir, aksi halde `push`'a giden metindir. Bir cevap (tür 2) bekleyen kaydı bulur; bilinmeyen id yok sayılır (bir yeniden gönderme iki kez cevaplanabilir). Baytlarla (`raw`) veya `toAnswer(text)` ile sonuçlanır.
 
 #### `LinkTransport.settle(id, finish)` (özel)
 Zamanlayıcıları temizler, kaydı siler, finish'i çalıştırır; zaten sonuçlanmışsa bir şey yapmaz.
@@ -440,7 +449,7 @@ Bekleyen her çağrıyı `network_error` ile reddeder ve soketi kapatır.
 Kurucu `(session, host, timeoutMs)`. Bağlı bir UDP soketi oluşturur (host'ta iki nokta varsa udp6), mesajları dinler, hataları yok sayar, soketi `unref` eder; böylece Node'u canlı tutmaz. `write` gönderir ve hataları yutar (soket bağlanırken ilk paketi yeniden gönderme karşılar). `shut` kapatır.
 
 #### `TcpTransport` (sınıf)
-Kurucu `(session, host, timeoutMs)`. TCP portuna bağlanır. Çerçeveler (frame) 4 baytlık big-endian bir uzunluk ve ardından pakettir. `read` parçaları toplar ve tamamlanan çerçeveleri `take`'e keser. `write` başına uzunluğu ekler. Bir soket kapanışı `events.lost()` çağırır. `shut` soketi yok eder. Soket `unref` edilir.
+Kurucu `(session, host, timeoutMs)`. TCP portuna bağlanır. Çerçeveler (frame) 4 baytlık big-endian bir uzunluk ve ardından pakettir. `gather` parçaları toplar ve tamamlanan çerçeveleri `take`'e keser; `maxMessage`'dan (16 MiB) uzun bir çerçeve soketi yok eder. `write` başına uzunluğu ekler. Bir soket kapanışı `events.lost()` çağırır. `shut` soketi yok eder. Soket `unref` edilir.
 
 #### `openLink(http, protocol, module)`
 `openSession`'ı `/api/link/session` ve `{module}` ile çağırır. Bir yorum, AES-GCM-SIV ve ML-KEM'in Node 22'nin sunduğundan fazlasını gerektirdiğini, bu yüzden o oyunların HTTP'de kaldığını söyler.
@@ -450,6 +459,14 @@ Kurucu `(session, host, timeoutMs)`. TCP portuna bağlanır. Çerçeveler (frame
 
 #### `openSession(http, protocol, path, body)`
 `request` üzerinden `path`'e POST yapar (yani bu TLS üzerinden çalışır), host'u okur (IPv6'dan köşeli parantezler çıkarılır) ve bir TCP veya UDP transport kurar. Odalar onu `/api/rooms/link` ve bir bilet (ticket) ile çağırır.
+
+### `src/listeners.ts` — oyunun kodunu çağırma, gelenleri okuma
+
+#### `tell(listeners, ...args)`
+Her dinleyiciyi çağırır. Hata fırlatan biri ne diğerlerini ne de bağlantıyı durdurur: hatası bir sayfada `reportError`'a, başka yerde `console.error`'a gider. `Auth`, `Realtime` ve `Room`'un her olayı için kullanılır.
+
+#### `readMessage(read)`
+`read`'i çalıştırır; fırlatırsa mesaj okunamıyor demektir ve atılır. Her bağlantı bunun üzerinden okur, yani bozuk bir mesaj Node'da süreci asla bitirmez. Dinleyicilerin hataları buraya gelmez, onları `tell` zaten bildirmiştir.
 
 ### `src/plugins.ts` — sunucu plugin'lerini çağırma
 
@@ -521,7 +538,7 @@ Her yolu tek tek yeniden izler (bu arada neyin değiştiğini gösterir).
 `realtime.subscribe`, her kaydı iletir (`list` ve `after` ile sayfalayarak), sonra izlenen yolun altında olup sunucunun artık sahip olmadığı bilinen yollar için silinmiş bir değişiklik iletir. `revision`'ı yükseltir.
 
 #### `Realtime.deliver(change)` (özel)
-Revision'ı görülenden yeni olmayan bir değişikliği yok sayar. Saklar ve izlenen yolu onu kapsayan her dinleyiciyi çağırır (dinleyiciler önce kopyalanır; böylece biri içeride abonelikten çıkabilir).
+Revision'ı görülenden yeni olmayan bir değişikliği yok sayar. Saklar ve izlenen yolu onu kapsayan her dinleyiciyi çağırır (dinleyiciler önce kopyalanır; böylece biri içeride abonelikten çıkabilir; `tell` ile çağrılırlar).
 
 #### `Realtime.forget(path)` (özel)
 Artık hiçbir şey izlenmiyorsa temizler ve durdurur; değilse `realtime.unsubscribe` gönderir (hatalar yok sayılır).
@@ -535,7 +552,7 @@ Yalnızca izleme varsa ve bekleyen bir yeniden deneme yoksa. `retryMs` çarpı r
 ### `src/rooms.ts` — odalar: eşleştirme, katılma, canlı oyun ve senkronize nesneler
 
 #### Tipler
-`RoomInfo` (id, template, region, tickRate, players, maxPlayers, saniye olarak closesIn, odanın çalıştığı sunucunun url'si (home ise boş), connection). `RoomRegion = {name, probe}` (probe, ping atılacak bir sunucudur; boş dizge home demektir; null probe yok demektir). `MatchOptions = {region?, signal?}`. `RoomClosed = {reason, result}`. `StateChange = {set, removed, full, time}`. `RoomFormat = "binary" | "json"`. `Rotation` = `[x,y,z,w]`. `SyncOptions` (prefab, 1 KB'a kadar data, radius/height/size/center ile capsule/sphere/box shape, maxSpeed, step 0.3, skin 0.08, position, rotation); konumlar y yukarı, sağ elli, metre cinsindendir. `SyncPose`, `SyncSpawned`, `SyncAuthority`. `Events<Message>` oda olaylarını listeler: `message`, `state`, `closed`, `kicked`, `lost`, `syncSpawned`, `syncDespawned`, `syncCorrected`, `syncAuthority`. `RoomConnection = {mode, delivery, encryption, keyExchange}`. `Pipe` özel hat tipidir (protocol, format, `ack?`, `say`, `input`, `raw?`, `pong`, `close`). `PipeEvents = {push, packet, lost}`. `Waiting` bekleyen bir çağrıyı tutar.
+`RoomInfo` (id, template, region, tickRate, players, maxPlayers, saniye olarak closesIn, odanın çalıştığı sunucunun url'si (home ise boş), connection). `RoomRegion = {name, probe}` (probe, ping atılacak bir sunucudur; boş dizge home demektir; null probe yok demektir). `MatchOptions = {region?, signal?}`. `RoomClosed = {reason, result}`. `StateChange = {set, removed, full, time}`. `RoomFormat = "binary" | "json"`. `Rotation` = `[x,y,z,w]`. `SyncOptions` (prefab, 1 KB'a kadar data, radius/height/size/center ile capsule/sphere/box shape, maxSpeed, step 0.3, skin 0.08, position, rotation; bir prefab'ın neyle kontrol edildiğine odanın şablonu karar verir, buradaki değerler yalnızca Ansekai 1.18'e kadarki sunucularda sayılır); konumlar y yukarı, sağ elli, metre cinsindendir. `SyncPose`, `SyncSpawned`, `SyncAuthority`. `Events<Message>` oda olaylarını listeler: `message`, `state`, `closed`, `kicked`, `lost`, `syncSpawned`, `syncDespawned`, `syncCorrected`, `syncAuthority`. `RoomConnection = {mode, delivery, encryption, keyExchange}`. `Pipe` özel hat tipidir (protocol, format, `ack?`, `say`, `input`, `raw?`, `pong`, `close`). `PipeEvents = {push, packet, lost}`. `Waiting` bekleyen bir çağrıyı tutar.
 
 #### Sabitler
 `assignedPollMs` 2000, `matchPollMs` 1000, `pingRounds` 3, `webTransportTimeoutMs` 4000 (UDP'yi engelleyen bir ağ bu süreden sonra WebSocket'e geçer), `clockSmoothing` 0.2, `defaultDelay` 0.1 saniye (başkalarının sunucunun ne kadar gerisinde çizildiği; sunucu bu kadar geriye bir atışa izin verir), `inNode`.
@@ -553,7 +570,7 @@ Bir olay gövdesinden `SyncPose` kurar (diziler `Vector3`'e, rotation varsayıla
 Hiç geri sıçramayan bir saat: saniye olarak `performance.timeOrigin + performance.now()`.
 
 #### `socketPipe(socket, events)` (özel)
-JSON WebSocket hattı. Her çağrının bir id'si vardır; `{id, reply:{status, body}}` cevabı onu sonuçlandırır (400 veya daha büyük durum `AnsekaiError(body.error ?? "room_error", status)` verir). Cevabı olmayan mesajlar `events.push`'a gider. Kapanışta bekleyen çağrılar `network_error` ile başarısız olur ve `events.lost()` çağrılır. Kapalı bir sokette `say`, `room_not_found` ile reddeder. `input` ve `pong`, `say` üzerinden ateşle-unut (fire-and-forget) çalışır.
+JSON WebSocket hattı. Her çağrının bir id'si vardır; `{id, reply:{status, body}}` cevabı onu sonuçlandırır (400 veya daha büyük durum `AnsekaiError(body.error ?? "room_error", status)` verir). Cevabı olmayan mesajlar `events.push`'a gider, okunamayan bir mesaj atılır. Kapanışta bekleyen çağrılar `network_error` ile başarısız olur ve `events.lost()` çağrılır. Kapalı bir sokette `say`, `room_not_found` ile reddeder. `input` ve `pong`, `say` üzerinden ateşle-unut (fire-and-forget) çalışır.
 
 #### `readReply(bytes)` (özel)
 İkili bir cevabı okur: bir baytı atlar, sonra varint id, varint status, bir değer gövdesi.
@@ -595,7 +612,7 @@ Bir dinleyici ekler, bir kaldırma fonksiyonu döndürür.
 Aynısı beklemeden, her karedeki girdiler için; oda bittiyse yok sayılır.
 
 #### `Room.syncSpawn(options)`
-Yalnızca ikili format. `sync.spawn`'ı varsayılanlarla çağırır (capsule 0.4 radius, 1 height, maxSpeed 0 yani hız kontrolü yok, step 0.3, skin 0.08, position sıfır, rotation birim). Dönen nesne numarası için `{epoch:0, seq:0}` saklar. Diğer istemciler `syncSpawned` duyar.
+Yalnızca ikili format. Sunucunun bir prefab'ı neyle kontrol ettiği (shape, `maxSpeed`, `step`, `skin`) panelde odanın şablonunda ayarlanır; istemcinin gönderdikleri yalnızca Ansekai 1.18'e kadarki sunucularda sayılır. `sync.spawn`'ı varsayılanlarla çağırır (capsule 0.4 radius, 1 height, maxSpeed 0 yani hız kontrolü yok, step 0.3, skin 0.08, position sıfır, rotation birim). Dönen nesne numarası için `{epoch:0, seq:0}` saklar. Diğer istemciler `syncSpawned` duyar.
 
 #### `Room.syncDespawn(object)`
 `sync.despawn`, yerelde unutur.
@@ -616,7 +633,7 @@ Beklemeden bir move paketi gönderir (nesne, epoch, artırılmış seq, sunucu z
 Oda bittiyse veya hat yoksa `room_not_found` ile reddeder.
 
 #### `Room.clock(time, rtt)` (özel)
-Odadan gelen bir ping'de `sample = time + rtt/2 - local` hesaplar; ilk örnek olduğu gibi alınır, sonrakiler offset'i yüzde 20 kaydırır (yumuşatma). rtt'yi saklar ve oda bir sonraki ping'i ölçebilsin diye hemen `pong` cevaplar.
+Sonlu bir sayı olmayan zamanı yok sayar, böyle bir rtt'yi null alır. Odadan gelen bir ping'de `sample = time + rtt/2 - local` hesaplar; ilk örnek olduğu gibi alınır, sonrakiler offset'i yüzde 20 kaydırır (yumuşatma). rtt'yi saklar ve oda bir sonraki ping'i ölçebilsin diye hemen `pong` cevaplar.
 
 #### `Room.changeState(change)` (özel)
 Tam (full) bir değişiklik Map'i temizler; anahtarları kaldırır; değerleri ayarlar; `state` dinleyicilerini ateşler.
@@ -670,13 +687,13 @@ Bölge, verilen ya da `nearestRegion()`'dır. Geçerli oda id'sini `before` olar
 `/api/rooms/regions`, bölgeleri ve varsayılanı döndürür.
 
 #### `Rooms.nearestRegion()`
-Her bölgenin probe'una ping atar (probe boş dizgeyse `this.http.url`; null ise atlanır) ve en hızlısını döndürür; hiçbiri cevap vermezse varsayılanı. İkiden az bölge varsa ping atmaz ve ilk bölgenin adını döndürür (liste boşsa varsayılanı).
+Her bölgenin probe'una ping atar (probe boş dizgeyse `this.http.url`; null ise ya da `serverAddress` kabul etmezse atlanır) ve en hızlısını döndürür; hiçbiri cevap vermezse varsayılanı. İkiden az bölge varsa ping atmaz ve ilk bölgenin adını döndürür (liste boşsa varsayılanı).
 
 #### `Rooms.join(roomId, options)`
-Format varsayılan olarak binary'dir. POST `/api/rooms/join` bir bilet (ticket), sunucu url'si, oda bilgisi ve WebTransport bilgisi verir. Başka bir sunucudaki oda için hedef seçenekler oraya işaret eder (storage undefined). `room.attach` sonra yolu seçer: `keyExchange` `tls` ise ve `linkCipher` şifreyi kabul ediyorsa Node'da TCP/UDP linki; mod bunu istiyorsa, format binary ise, bilgi mevcutsa ve kullanılabilirse 4 saniyelik zaman aşımıyla WebTransport (başarısızlıkta yeni bilet alır, çünkü ilki kullanıldı); aksi halde `/api/socket?ticket=...` adresinde ikili veya JSON hatla bir WebSocket. `Room` döndürür. `/api/rooms/join` çağrısının kendisi her zaman SDK'nın geçerli sunucusuna (`this.http`) gider; yalnızca link, WebTransport ve WebSocket bağlantıları odanın kendi sunucusunu kullanır.
+Format varsayılan olarak binary'dir. POST `/api/rooms/join` bir bilet (ticket), sunucu url'si, oda bilgisi ve WebTransport bilgisi verir. Başka bir sunucudaki oda için adres `serverAddress` kuralından geçer (geçmezse `invalid_url` fırlatır, bilet hiçbir yere gitmez) ve hedef seçenekler oraya işaret eder (`fixed`, yani o sunucu home söylemez). `room.attach` sonra yolu seçer: `keyExchange` `tls` ise ve `linkCipher` şifreyi kabul ediyorsa Node'da TCP/UDP linki; mod bunu istiyorsa, format binary ise, bilgi mevcutsa ve kullanılabilirse 4 saniyelik zaman aşımıyla WebTransport (başarısızlıkta yeni bilet alır, çünkü ilki kullanıldı); aksi halde `/api/socket?ticket=...` adresinde ikili veya JSON hatla bir WebSocket. `Room` döndürür. `/api/rooms/join` çağrısının kendisi her zaman SDK'nın geçerli sunucusuna (`this.http`) gider; yalnızca link, WebTransport ve WebSocket bağlantıları odanın kendi sunucusunu kullanır.
 
 #### `Rooms.onAssigned(listener)`
-Her 2 saniyede `current()`'ı yoklar; yeni bir oda id'si göründüğünde dinleyiciyi çağırır. Başarısız kontroller yok sayılır. Bir durdurma fonksiyonu döndürür.
+Her 2 saniyede `current()`'ı yoklar; yeni bir oda id'si göründüğünde dinleyiciyi çağırır. Başarısız kontroller yok sayılır; hata fırlatan bir dinleyici bildirilir ve yoklama sürer. Bir durdurma fonksiyonu döndürür.
 
 #### `Rooms.state()` (özel)
 `/api/rooms/current`, `{room, waiting}`.
@@ -716,10 +733,10 @@ Sıralı tutulan bir `{time, value}` listesi.
 Geçmişin ne kadar kalacağı.
 
 #### `Timeline.push(time, value)`
-Sıraya göre ekler (daha eski bir anlık görüntü kendi yerine konur), sonra en yeni eksi tutulan süreden eski kayıtları atar, ama her zaman en az 2 tane tutar.
+Zamanı sonlu bir sayı olmayan anlık görüntüyü atar. Sıraya göre ekler (daha eski bir anlık görüntü kendi yerine konur), sonra en yeni eksi tutulan süreden eski kayıtları atar, ama her zaman en az 2 tane tutar.
 
 #### `Timeline.at(time)`
-Boşsa null. İlkten önce veya sondan sonra, iki taraf da o tek kayıttır (amount 0 veya 1). Aksi halde çevresindeki ikisi ve aradaki kesir.
+Boşsa null. İlkten önce veya sondan sonra, iki taraf da o tek kayıttır (amount 0 veya 1); sayı olmayan bir zaman sonuncuyu verir. Aksi halde çevresindeki ikisi ve aradaki kesir.
 
 #### `Timeline.latest()`
 En yeni değer veya null.
@@ -747,7 +764,7 @@ Boşaltır.
 | `headerSize`/`tagSize` (link.ts) | 25 / 16 | Self paket başlığı/etiketi |
 | `resendMs` | 250 | UDP yeniden gönderme |
 | Oturum anahtarı | `ansekai.<gameKey>.session` | kayıtlı oturum |
-| Home anahtarı | `ansekai.home.<gameKey>` | hatırlanan home |
+| Home anahtarı | `ansekai.<gameKey>.home` | `{origin, home}`: hatırlanan home ve ait olduğu adres |
 | Content anahtarı | `ansekai.content.<gameKey>.<language>` | kayıtlı içerik |
 | Mesajlardaki sınırlar | değer 12 KB, 100 anahtar, 32 abonelik, anahtar 1 ile 128 karakter, link ömrü 1 sn ile 7 gün | sunucu uygular |
 
@@ -755,7 +772,7 @@ Boşaltır.
 
 - `Auth.currentPlayer`, kayıtlı oturum okunana kadar null'dır. Önce `await client.auth.token()` çağırın ya da `onChange` kullanın.
 - Süresi dolmuş bir oturum yalnızca sunucu söylediğinde (`token_expired`) ortaya çıkar; `restore` tarihleri kontrol etmez.
-- `locate` istemci başına bir kez çalışır; yanlış bir ilk cevap bir 421 ile ya da ağ hatasından sonra `forgetHome` ile düzelir.
+- `locate` istemci başına bir kez çalışır ve her seferinde oyuna verilen adrese sorar; yanlış bir not en fazla bir sonraki açılışa kadar yaşar. Oyun çalışırken bir 421 ya da cevap vermeyi kesen bir home onu taşır.
 - `Rooms.join` biletleri tek kullanımlıktır; WebTransport yedeğinin yeni bir bilet istemesinin nedeni budur.
 - `link.ts` hiçbir zaman, bir tarayıcı paketinin eriştiği koddan statik olarak içe aktarılmamalıdır; yok sayma yorumlarıyla dinamik içe aktarmayı koruyun.
 - `Room.syncMove`'u JSON formatında çağırmayın; false döndürür.

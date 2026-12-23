@@ -3,6 +3,7 @@
 
 const tags = { nil: 0, false: 1, true: 2, int: 3, float: 4, text: 5, list: 6, map: 7, vector: 8 } as const;
 const maxDepth = 32;
+const maxVarint = 10; // Bytes of a varint of 64 bits
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -160,7 +161,7 @@ export class WireReader {
   }
 
   private need(bytes: number) {
-    if (this.offset + bytes > this.data.length) {
+    if (!Number.isSafeInteger(bytes) || bytes > this.data.length - this.offset) {
       throw new Error("a packet of the room is broken");
     }
   }
@@ -174,7 +175,7 @@ export class WireReader {
     let value = 0;
     let scale = 1;
 
-    for (;;) {
+    for (let count = 0; count < maxVarint; count++) {
       const part = this.byte();
 
       value += (part & 0x7f) * scale;
@@ -185,6 +186,8 @@ export class WireReader {
 
       scale *= 0x80;
     }
+
+    throw new Error("a packet of the room is broken");
   }
 
   f32(): number {

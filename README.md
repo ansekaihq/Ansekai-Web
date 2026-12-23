@@ -43,7 +43,7 @@ try {
 
 The Auth module of the game must have the email and password method on.
 
-`url` is `https://ansekai.dev`. When the game lives on another server of the network, the client asks once where, remembers it on the device and talks to that server from then on.
+`url` is `https://ansekai.dev`. When the game lives on another server of the network, the client asks at every start where and talks to that server; the device remembers the answer for a start that gets none. A game that is given an `https` address only goes on over `https`: a home or a room at a plain `http` address isn't used, joining such a room throws `invalid_url`.
 
 ## Connections
 
@@ -196,7 +196,7 @@ The template picks the connection like the settings of a module: WebSocket, TCP 
 An object this player moves, like its character, is the same in every client of the room. In a room whose template has a world the server checks every move against it and takes back a way through a wall, a place inside one, too much speed or a jump. Places are y up, right handed and in meters.
 
 ```ts
-const hero = await room.syncSpawn({ prefab: "Hero", shape: { center: new Vector3(0, 0.9, 0) }, maxSpeed: 6 });
+const hero = await room.syncSpawn({ prefab: "Hero", position: new Vector3(0, 0, 0) });
 
 room.on("syncCorrected", (correction) => player.position.copy(correction.position)); // The room put it back
 room.on("syncSpawned", (object) => scene.add(make(object.prefab, object.object))); // An object of another player or of the world
@@ -207,11 +207,15 @@ room.syncMove(hero, new Vector3(x, y, z), [0, 0, 0, 1]);
 const other = room.syncSample(object); // Where it was at renderTime(), between two snapshots
 ```
 
+What a prefab is checked with, its shape, the speed it may go, stairs and skin, is set in the panel for the template of the room, under the name of the prefab; one the template doesn't name is a capsule of 0.4 and 1 m that goes 10 meters a second at most. The options `shape`, `maxSpeed`, `step` and `skin` of `syncSpawn` only count on servers up to Ansekai 1.18, a game on such a server still sends them.
+
 An object of the world, like a ball, comes with its `key` and the authority `"server"`. A player whose object touches it holds it for a while: `syncAuthority` names this player, it moves the ball with `syncMove` until the next `syncAuthority` gives it back. Synced objects need the binary format, the default of `rooms.join`.
 
 ## Errors
 
 Everything throws `AnsekaiError` with `code`, `status`, `retryAfter` in seconds and a `message` for people.
+
+A listener that throws stops neither the others nor the connection, its error shows in the console like any other.
 
 ## Example
 

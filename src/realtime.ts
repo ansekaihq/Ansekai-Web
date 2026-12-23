@@ -1,5 +1,6 @@
 import type { Auth } from "./auth.js";
 import { AnsekaiError } from "./errors.js";
+import { tell } from "./listeners.js";
 import type { Connection, LiveListener } from "./transport.js";
 
 export type RealtimeAccess = "public" | "players" | "shared" | "server";
@@ -234,9 +235,7 @@ export class Realtime {
 
     for (const [path, listeners] of this.watches) {
       if (covers(path, change.path)) {
-        for (const listener of [...listeners]) {
-          listener(change);
-        }
+        tell([...listeners], change);
       }
     }
   }

@@ -1,4 +1,5 @@
 import { AnsekaiError } from "./errors.js";
+import { tell } from "./listeners.js";
 import type { SessionStorage } from "./storage.js";
 import type { Call, Connection } from "./transport.js";
 
@@ -155,7 +156,7 @@ export class Auth {
 
     void this.restore().then(() => {
       if (this.listeners.has(listener)) {
-        listener(this.currentPlayer);
+        tell([listener], this.currentPlayer);
       }
     });
 
@@ -183,9 +184,7 @@ export class Auth {
   }
 
   private announce() {
-    for (const listener of this.listeners) {
-      listener(this.currentPlayer);
-    }
+    tell(this.listeners, this.currentPlayer);
   }
 
   // Runs once, everything that needs the session waits for this

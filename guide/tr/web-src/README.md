@@ -57,6 +57,7 @@ Bölüm 1 [part-1.md](./part-1.md), bölüm 2 [part-2.md](./part-2.md).
 | `src/index.ts` | herkese açık dışa aktarımlar | [bölüm 1](./part-1.md#srcindexts--herkese-açık-dışa-aktarımlar) |
 | `src/link-browser.ts` | tarayıcıda `link.ts` yerine geçen boş dosya | [bölüm 1](./part-1.md#srclink-browserts--tarayıcılarda-linkts-yerine-geçen-boş-dosya) |
 | `src/link.ts` | yalnızca Node'da TCP ve UDP üzerinden Self protocol | [bölüm 1](./part-1.md#srclinkts--tcp-ve-udp-üzerinden-yalnızca-nodeda-çalışan-self-protocol) |
+| `src/listeners.ts` | oyunun dinleyicilerini çağırma, mesajları okuma | [bölüm 1](./part-1.md#srclistenersts--oyunun-kodunu-çağırma-gelenleri-okuma) |
 | `src/plugins.ts` | sunucu pluginlerini çağırma | [bölüm 1](./part-1.md#srcpluginsts--sunucu-pluginlerini-çağırma) |
 | `src/realtime.ts` | abonelikli Realtime Database | [bölüm 1](./part-1.md#srcrealtimets--realtime-database-tüm-oyunun-paylaştığı-değerler) |
 | `src/rooms.ts` | eşleştirme, katılma, `Room`, senkronize nesneler | [bölüm 1](./part-1.md#srcroomsts--odalar-eşleştirme-katılma-canlı-oyun-ve-senkronize-nesneler) |
@@ -74,7 +75,7 @@ Bölüm 1 [part-1.md](./part-1.md), bölüm 2 [part-2.md](./part-2.md).
 1. **Client nesnesi**: `new Ansekai({url, gameKey})` (ya da `createClient`) tüm modülleri kurar ve tek bir `Connection` paylaştırır.
 2. **Oturum**: `auth.login` sonrası token, `SessionStorage` ile saklanır (tarayıcıda `localStorage`, yoksa bellek) ve sonraki açılışta geri yüklenir.
 3. **`Auth.call`**: oyuncu isteyen her modül buradan geçer. Token'ı ekler; sunucu `not_signed_in` ya da `token_expired` derse oyuncuyu her yerde çıkarır.
-4. **Home**: ilk HTTP çağrısı `/api/network/home` adresine bir kez sorar ve oyunun nerede yaşadığını hatırlar. Yanlış tahmini 421 cevabı düzeltir.
+4. **Home**: her açılışın ilk HTTP çağrısı oyuna verilen adrese `/api/network/home` diye sorar ve oyunun nerede yaşadığını, cevap alamayan bir açılış için hatırlar. O adresin ya da home'un 421 cevabı onu taşır. Oyuna `https` adres verildiyse yalnızca `https` adresler sayılır.
 5. **Yollar ve şeritler**: her şerit HTTP ile başlar. Cevap başlıkları (`X-Ansekai-Protocol`, `X-Ansekai-Browser`, `X-Ansekai-Lane`, `X-Ansekai-Files`) `Connection`'a bir modülü daha iyi bir yola taşımasını söyler. Başarısız taşıma hiçbir şeyi değiştirmez.
 6. **Meşgul sunucu**: 503 `busy` en çok 3 kez, rastgele yayılımla yeniden denenir; kalabalık aynı anda geri dönmesin diye.
 7. **Odalar**: `match`/`join` bir bilet verir, sonra oda link (Node), WebTransport ya da WebSocket üzerinden bağlanır; ikili (`wire.ts`) ya da JSON formatında.

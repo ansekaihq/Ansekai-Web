@@ -4,7 +4,7 @@
 
 Önce birkaç kelime. **Ansekai** oyun arka ucudur (backend): bir ana sunucu (**main**) ile **node** adı verilen diğer sunuculardan oluşur. Her oyun bunlardan birinde yaşar, buna oyunun **home**'u (yuvası) denir. **Tsunagi**, Ansekai'nin altındaki io_uring ağ motorudur. **Module** (modül), arka ucun tek bir servisidir (auth, data, cache, storage, realtime, rooms, plugins, content). **Room** (oda), sunucunun yönettiği küçük bir canlı maçtır. **Plugin** (eklenti), sunucuda çalışan ve istemcinin adıyla çağırabildiği bir Luau betiğidir. **Web SDK** (`@ansekai/web`, repo Ansekai-Web) JavaScript istemci kütüphanesidir. `createClient` bir istemci (client) üretir. **Connection** (bağlantı), bir modülün çağrılarının gittiği yoldur: düz `http`, `websocket`, `webtransport` ya da Node'da `tcp`/`udp`.
 
-Bu bölümde iki tür dosya var. Birincisi `examples/open-world/world.js`: "Isles" demosunun (küçük bir çok oyunculu ada oyunu) three.js ile çizim yapan yarısı. Yalnızca çizer. Ansekai ile konuşan her şey yanındaki `app.js` içindedir. İkincisi `test/` klasöründeki test dosyaları, alfabetik sırayla: `auth`, `browser`, `cache`, `content`, `data`, `files`, `home`, `live`, `move.mjs`, `realtime`, `rooms`, `timeline`. Bunlar SDK'yı gerçek bir sunucu olmadan kontrol eder: `createClient`'a hazır cevaplar döndüren sahte bir `fetch` (ya da sahte bir WebSocket) verirler.
+Bu bölümde iki tür dosya var. Birincisi `examples/open-world/world.js`: "Isles" demosunun (küçük bir çok oyunculu ada oyunu) three.js ile çizim yapan yarısı. Yalnızca çizer. Ansekai ile konuşan her şey yanındaki `app.js` içindedir. İkincisi `test/` klasöründeki test dosyaları, alfabetik sırayla: `auth`, `browser`, `cache`, `content`, `data`, `files`, `home`, `link`, `live`, `move.mjs`, `realtime`, `rooms`, `timeline`, `websocket`, `webtransport`. Bunlar SDK'yı gerçek bir sunucu olmadan kontrol eder: `createClient`'a hazır cevaplar döndüren sahte bir `fetch` (ya da sahte bir WebSocket) verirler.
 
 Tüm test dosyaları `../dist/index.js` içinden (ya da `dist/wire.js`, `dist/transport.js`, `dist/errors.js` içinden) içe aktarım (import) yapar. Bu derlenmiş çıktıdır, bu yüzden önce build almak gerekir. `npm test`, `tsc && node --test "test/*.test.mjs"` komutunu çalıştırır. `move.mjs` dosyasının adı `.test.mjs` ile bitmediği için `npm test` onu hiçbir zaman almaz.
 
@@ -319,19 +319,47 @@ Girişsiz `delete` reddeder; `update(id, {access})`, `{id, access}` gönderir; `
 `alone` kullanmaz; `network(servers)`, origin'e göre anahtarlanmış birkaç sunucunun sahtesidir ve her çağrının `origin+path` değerini kaydeder. Map'te olmayan bir sunucu `TypeError("fetch failed")` fırlatır (ölü bir sunucu gibi).
 
 #### `the client asks where its game lives and goes there`
-Önce verilen adreste `GET /api/network/home`, sonra dönen home üzerinde giriş; home, storage'da `ansekai.home.key` (`ansekai.home.<gameKey>`) altında, sondaki eğik çizgi olmadan saklanır.
+Önce verilen adreste `GET /api/network/home`, sonra dönen home üzerinde giriş; home, storage'da `ansekai.key.home` (`ansekai.<gameKey>.home`) altında, oyuna verilen adresle birlikte ve sondaki eğik çizgi olmadan saklanır.
 
-#### `a remembered home is used without asking`
-Kayıtlı bir home varsa sorgu çağrısı yapılmaz.
+#### `a remembered home works while the address the game was given is down`
+Sorgu başarısız olur, çağrı kayıtlı home'a gider ve not kalır.
+
+#### `a new start asks again and what the address the game was given says replaces the remembered home`
+Kayıtlı home'un yerini cevaptaki alır; boş bir `home` ya da 404 çağrıları verilen adrese gönderir ve not silinir.
+
+#### `a note of another address, of an older version or of another shape isn't used`
+Böyle notlar silinir ve çağrılar verilen adreste kalır.
+
+#### `an address counts only as http or https without a user, and as https when the game was given https`
+İyi ve kötü değerlerle `serverAddress`.
+
+#### `a home over plain http doesn't count for a game that was given https`
+Sorguda, bir çağrının ve content'in 421'inde: oraya hiç istek gitmez, hata `wrong_home` olur.
+
+#### `the server of a room names no home`
+`fixed` seçeneklerin 421'i hiçbir şeyi taşımaz.
 
 #### `a server that says the game is elsewhere sends the call there once`
 Sorgu 404 verir, sonra giriş `home` ile 421 `wrong_home` alır; çağrı o home üzerinde bir kez tekrarlanır.
 
-#### `a remembered home that doesn't answer is asked about again`
-Kayıtlı home ölü: çağrı başarısız olur, istemci home'u özgün adrese sorar, orada yeniden dener ve kayıtlı değeri günceller.
+#### `a home that stops answering is asked about again and the call goes to the new one`
+Home oyun çalışırken ölür: çağrı başarısız olur, istemci home'u özgün adrese sorar, orada yeniden dener ve kayıtlı değeri günceller.
+
+#### `a home that misses one call is kept while the address the game was given is down`
+İkisi de bir kez cevap vermez: hata `network_error` olur, not kalır ve sonraki çağrı home'a gider.
 
 #### `a game of the main stays on the address it was given`
 Boş bir `home`, oyunun main üzerinde yaşadığı anlamına gelir: istemci verilen adreste kalır.
+
+### `test/link.test.mjs` — testin sunucusuna karşı TCP ve UDP linkleri
+
+`Peer` bir oturumun sunucu tarafıdır: `seal(counter, kind, id, body)` istenen sayaçla bir paket yapar, `open` istemcinin bir paketini okur, `http(ports)` fetch'i oturumu veren seçenekleri döndürür.
+
+#### `a packet of the server counts once over udp, a late one still counts`
+Sayaçlar 1, 3, 2, 3, 2, 1, 0, 70, 7, 6, 7, 71: her biri bir kez sayılır, 6 ise 70'in 64 gerisinde ve çok geçtir.
+
+#### `a message that can't be read ends neither the link nor the process, a length no packet has ends the link`
+TCP üzerinden bozuk JSON, gürültü ve gövdesiz bir cevap: sonraki değişiklik yine gelir. 4 GiB'lık bir çerçeve linki kapatır ve `lost` çağrılır.
 
 ### `test/live.test.mjs` — gerçek bir sunucuya karşı testler (ayarlanmadıkça atlanır)
 
@@ -404,6 +432,15 @@ Aynı ret, bir Node istemcisinin burada ulaşamadığı `udp`'yi adlandırır: �
 #### `a join that is refused gives its code`
 409 `room_full`.
 
+#### `a room on an address that doesn't count isn't joined, its ticket goes nowhere`
+`https` üzerindeki bir oyun için `http`, adreste bir kullanıcı ve `wss`: `invalid_url`, o hosta hiç istek gitmez.
+
+#### `a region is only measured at an address that counts`
+Düz `http` üzerindeki bir probe atlanır, `https` probe'u olan bölge kazanır.
+
+#### `a listener that throws stops neither the others nor the wait for a room`
+Hata fırlatan bir dinleyiciyle `auth.onChange` ve `onAssigned`: giriş ve diğer dinleyici çalışır, hatalar `console.error`'a gider.
+
 #### `onAssigned tells about a room once`
 `/api/rooms/current` adresini yoklar (poll) (test 2100 ms bekler, yani yoklama aralığı en fazla yaklaşık 2 saniyedir, belirsiz: kesin değer SDK kaynağında). Bir oda ortaya çıktığında callback bunu bir kez duyar; stop bunu bitirir.
 
@@ -420,6 +457,9 @@ Aynı ret, bir Node istemcisinin burada ulaşamadığı `udp`'yi adlandırır: �
 #### `a timeline gives the two snapshots around a time`
 `at(t)` boşken null döndürür; anlık görüntüler sırasız eklenebilir (sıralı tutulurlar); `at(10.15)`, `lerp`'in 3 vermesi için `before`, `after` ve `amount` verir; ilk zamandan önce ilkini, son zamandan sonra sonuncuyu döndürür; `latest()` en yenisidir.
 
+#### `a time that is no number has no place in a timeline`
+`NaN` ve `Infinity` tutulmaz, `at(NaN)` son anlık görüntüyü verir.
+
 #### `a timeline keeps a second`
 0..3 zamanlarını 0.5'lik adımlarla eklemek `at(0).before` değerini 2'ye eşit bırakır: yaklaşık bir saniyeden eski anlık görüntüler atılır.
 
@@ -429,6 +469,21 @@ Sunucu zamanlı bir `room.ping` olayı `serverTime()` değerini ayarlar (burada 
 #### `the binary format carries every value and a vector`
 `WireWriter().value(...)` sonra `WireReader.value()`; ASCII olmayan karakterli metni, negatif tamsayıları, kayan noktalıları (float), büyük bir sayıyı, boolean ve null içeren bir diziyi ve bir `Vector3`'ü (hâlâ bir örnek (instance)) gidiş-dönüşle aynen geri verir.
 
+#### `a number of the binary format that never ends, or is longer than the packet, is refused`
+10 bayttan uzun varint'ler fırlatır, paketten uzun bir metin de; 2^53'e kadar tam sayılar yine geçer.
+
+#### `a broken packet of the state changes nothing and the next one counts`
+Bozuk bir değişiklik fırlatır, aynı değişiklik yeniden gelince alınır.
+
+#### `a ping without a number moves no clock`
+Zamanı `NaN` olan bir ping yok sayılır ve pong almaz.
+
+#### `a snapshot with a place that is no number isn't drawn`
+Nesne, iyi bir anlık görüntü gelene kadar olduğu yerde kalır.
+
+#### `a listener of a room that throws stops no other`
+İki mesaj da ikinci dinleyiciye ulaşır.
+
 #### `a room keeps its state from binary changes, a key comes once and then as a number`
 İkili biçimde ilk durum paketi anahtar adlarını tanımlar (`varint` indeksi artı metin) ve sonraki paketler yalnızca sayıyı kullanır. Tam durum map'i ayarlar; bir delta set/remove onu günceller; `state` olayı `{set, removed, full, time}` verir. Bir JSON odası aynısını adlarla alır.
 
@@ -437,6 +492,21 @@ Sunucu zamanlı bir `room.ping` olayı `serverTime()` değerini ayarlar (burada 
 
 #### `over datagrams a late change is dropped and every change is acked`
 Sıra 1, 3, 2: durum 80 değerini korur (geç gelen seq 2 yok sayılır) ve onaylar (ack) yalnızca 1 ve 3 için gönderilir.
+
+### `test/websocket.test.mjs` — ham bir sunucuya karşı çalışma ortamının WebSocket'i
+
+#### `a quiet socket answers the ping of the server, and a message that can't be read doesn't end it`
+Küçük bir HTTP sunucusu yükseltmeyi elle yapar ve bir ping çerçevesi gönderir: Node'un `WebSocket`'i SDK'nın hiçbir çağrısı olmadan aynı baytlarla pong cevaplar. Bozuk JSON ve `null` atılır, onlardan sonraki değişiklik gelir.
+
+### `test/webtransport.test.mjs` — bellekteki bir oturum üzerinden bir odanın hattı
+
+`Session`, `WebTransport`'un yerine geçer; test onun akışına ve datagramlarına yazar.
+
+#### `a packet that can't be read drops alone, on the stream and in datagrams`
+Akışta iki bozuk paket ve bir bozuk datagram; onlardan sonraki iyiler gelir ve oturum kalır.
+
+#### `a length no packet has ends the session`
+2^62'lik bir uzunluk oturumu kapatır ve `lost`'u bir kez çağırır.
 
 ## Ayarlar, sabitler ve sınırlar
 

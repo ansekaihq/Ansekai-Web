@@ -57,6 +57,7 @@ Part 1 is [part-1.md](./part-1.md), part 2 is [part-2.md](./part-2.md).
 | `src/index.ts` | public exports | [part 1](./part-1.md#srcindexts--public-exports) |
 | `src/link-browser.ts` | empty stand-in of `link.ts` in browsers | [part 1](./part-1.md#srclink-browserts--empty-stand-in-for-linkts-in-browsers) |
 | `src/link.ts` | Node-only Self protocol over TCP and UDP | [part 1](./part-1.md#srclinkts--node-only-self-protocol-over-tcp-and-udp) |
+| `src/listeners.ts` | calling the listeners of the game, reading messages | [part 1](./part-1.md#srclistenersts--calling-the-code-of-the-game-reading-what-came) |
 | `src/plugins.ts` | call server plugins | [part 1](./part-1.md#srcpluginsts--call-server-plugins) |
 | `src/realtime.ts` | Realtime Database with subscriptions | [part 1](./part-1.md#srcrealtimets--realtime-database-values-the-whole-game-shares) |
 | `src/rooms.ts` | matching, joining, `Room`, synced objects | [part 1](./part-1.md#srcroomsts--rooms-matching-joining-live-play-and-synced-objects) |
@@ -74,7 +75,7 @@ Both parts also end with "Settings, constants and limits", "Things that bite" an
 1. **Client object**: `new Ansekai({url, gameKey})` (or `createClient`) builds all modules and shares one `Connection`.
 2. **Session**: after `auth.login` the token is saved through `SessionStorage` (`localStorage` in browsers, memory otherwise) and restored on the next start.
 3. **`Auth.call`**: every module that needs a player goes through it. It adds the token and signs the player out everywhere when the server says `not_signed_in` or `token_expired`.
-4. **Home**: the first HTTP call asks `/api/network/home` once and remembers where the game lives. A 421 answer fixes a wrong guess.
+4. **Home**: the first HTTP call of every start asks `/api/network/home` at the address the game was given and remembers where the game lives, for a start that gets no answer. A 421 answer of that address or of the home moves it. Only `https` addresses count when the game was given one.
 5. **Roads and lanes**: every lane starts on HTTP. Response headers (`X-Ansekai-Protocol`, `X-Ansekai-Browser`, `X-Ansekai-Lane`, `X-Ansekai-Files`) tell `Connection` to move a module to a better road. A failed move changes nothing.
 6. **Busy server**: a 503 `busy` is retried up to 3 times with a random spread so a crowd does not return together.
 7. **Rooms**: `match`/`join` give a ticket, then the room connects over a link (Node), WebTransport or WebSocket, in binary (`wire.ts`) or JSON.

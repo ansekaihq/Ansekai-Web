@@ -16,7 +16,7 @@ Kelimeler için önce [../guide/tr/web-tests/README.md](../guide/tr/web-tests/RE
    +-- live.test.mjs, move.mjs: gerçek sunucu (ortam değişkenleri / argv)
 ```
 
-- **test/**: SDK'nın her alanı için bir dosya: `auth`, `browser`, `cache`, `content`, `data`, `files`, `home`, `live`, `realtime`, `rooms`, `timeline`, bir de elle çalışan `move.mjs`.
+- **test/**: SDK'nın her alanı için bir dosya: `auth`, `browser`, `cache`, `content`, `data`, `files`, `home`, `link`, `live`, `realtime`, `rooms`, `timeline`, `websocket`, `webtransport`, bir de elle çalışan `move.mjs`.
 - **examples/**: üç küçük site. Her birinde sadece `examples/` ve `dist/` klasörlerini sunan bir `serve.mjs` ve `/dist/index.js` import eden bir `app.js` var. Ayrıca Panel'e yapıştırdığın Luau dosyaları var (`mine.luau`, `arena.luau`, `profile.luau`, `isles.luau`); bunlar sunucuda çalışır.
 - Testlerle SDK arasındaki tek bağ derlenmiş `dist/` klasörüdür. `tsconfig.json`, `src`'yi `dist`'e derler.
 
@@ -95,10 +95,13 @@ Her şey tek event loop üzerinde tek thread'li JavaScript'tir. Kilit yok. Sıra
 | `content.test.mjs` | metinler, uzak yapılandırma, etag, çevrimdışı |
 | `data.test.mjs` | data ve plugins modülleri |
 | `files.test.mjs` | storage modülü |
-| `home.test.mjs` | home sunucusu araması |
+| `home.test.mjs` | home sunucusu araması, hangi adreslerin sayıldığı |
+| `link.test.mjs` | testin 127.0.0.1'deki küçük sunucusuna karşı TCP ve UDP linkleri |
 | `realtime.test.mjs` | `FakeSocket` üzerinde realtime |
-| `rooms.test.mjs` | rooms ve eşleştirme |
-| `timeline.test.mjs` | `Timeline`, `Room` saati, ikili tel biçimi |
+| `rooms.test.mjs` | rooms, eşleştirme, oda ve probe adresleri, hata fırlatan dinleyiciler |
+| `timeline.test.mjs` | `Timeline`, `Room` saati, ikili tel biçimi, bozuk paketler |
+| `websocket.test.mjs` | çalışma ortamının WebSocket'i ham bir sunucuya karşı: ping, bozuk mesajlar |
+| `webtransport.test.mjs` | sahte bir `WebTransport` üzerinden bir odanın hattı |
 | `live.test.mjs` | gerçek sunucu; `ANSEKAI_URL` / `ANSEKAI_KEY` yoksa atlanır (üçüncü test `ANSEKAI_PANEL` de ister) |
 | `move.mjs` | elle yol değiştirme; `npm test` çalıştırmaz |
 

@@ -13,7 +13,12 @@ export class Timeline<Value> {
   }
 
   // Add a snapshot, one older than the newest is put in its place, the ones older than the kept time go
+  // A time that is no number has no place in the line, such a snapshot is dropped
   push(time: number, value: Value): void {
+    if (!Number.isFinite(time)) {
+      return;
+    }
+
     let index = this.entries.length;
 
     while (index > 0 && this.entries[index - 1]!.time > time) {
@@ -30,7 +35,7 @@ export class Timeline<Value> {
   }
 
   // The two snapshots around a time and how far it is between them, 0 is before and 1 is after
-  // Before the first one or after the last one both sides are that one, null when there is nothing yet
+  // Before the first one or after the last one both sides are that one, a time that is no number gives the last, null when there is nothing yet
   at(time: number): Moment<Value> | null {
     const first = this.entries[0];
     const last = this.entries.at(-1);
@@ -43,7 +48,7 @@ export class Timeline<Value> {
       return { before: first.value, after: first.value, amount: 0 };
     }
 
-    if (time >= last.time) {
+    if (time >= last.time || Number.isNaN(time)) {
       return { before: last.value, after: last.value, amount: 1 };
     }
 

@@ -13,7 +13,7 @@ Node 22 or newer (CI uses 24) and npm.
 ## Build
 
 ```sh
-npm ci --no-audit --no-fund
+npm ci --ignore-scripts --no-audit --no-fund
 npm run build     # clears dist/ and runs tsc
 ```
 
@@ -23,7 +23,7 @@ npm run build     # clears dist/ and runs tsc
 npm test          # tsc, then node --test "test/*.test.mjs"
 npm run example   # the basic site; `npm run isles` and `npm run fps` run the bigger examples
 ```
-CI (`.github/workflows/test.yml`) runs `npm ci` and `npm test`; a `v*` tag publishes to npm after checking that the tag equals the version in `package.json`.
+CI (`.github/workflows/test.yml`) runs `npm ci --ignore-scripts` and `npm test`; a `v*` tag builds, tests and packs the package after checking that the tag equals the version in `package.json`, and a job of its own publishes that file to npm. Actions are named by their commit with the version in a comment, Dependabot raises both.
 
 ## Code style
 

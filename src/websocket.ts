@@ -1,5 +1,6 @@
 import { AnsekaiError } from "./errors.js";
 import type { HttpOptions } from "./http.js";
+import { readMessage } from "./listeners.js";
 import { pieces, toAnswer, type Answer, type Call, type FileHead, type FileMove, type FileReply, type LiveEvents, type Transport } from "./transport.js";
 
 const filePiece = 16 * 1024; // The server takes messages up to this size
@@ -28,7 +29,7 @@ class SocketTransport implements Transport {
     this.http = http;
     this.timeoutMs = http.timeoutMs;
 
-    socket.addEventListener("message", (event) => this.take(String(event.data)));
+    socket.addEventListener("message", (event) => readMessage(() => this.take(String(event.data))));
     socket.addEventListener("close", () => {
       this.failAll();
       this.events?.lost();
@@ -179,7 +180,14 @@ export function moveFile(http: HttpOptions, head: FileHead, body: Blob | null, m
 
     socket.addEventListener("message", (event) => {
       if (typeof event.data === "string") {
-        const head = JSON.parse(event.data) as Omit<FileReply, "bytes"> & { length?: number };
+        let head: Omit<FileReply, "bytes"> & { length?: number };
+
+        try {
+          head = JSON.parse(event.data) as typeof head;
+        } catch {
+          finish(new AnsekaiError("network_error"));
+          return;
+        }
 
         reply = { status: head.status, headers: head.headers ?? {}, body: head.body };
         length = head.length ?? 0;

@@ -1,6 +1,7 @@
 import { AnsekaiError } from "./errors.js";
 import { request, type HttpOptions } from "./http.js";
-import { pieces, toAnswer, type Answer, type Call, type FileHead, type FileMove, type FileReply, type LiveEvents, type Transport } from "./transport.js";
+import { readMessage } from "./listeners.js";
+import { maxMessage, pieces, toAnswer, type Answer, type Call, type FileHead, type FileMove, type FileReply, type LiveEvents, type Transport } from "./transport.js";
 import { packets, WireReader, WireWriter } from "./wire.js";
 
 // WebTransport for rooms in a browser: one stream for what must arrive, datagrams for the state and the pings
@@ -81,6 +82,7 @@ async function connect(url: string, info: WebTransportInfo, timeoutMs: number): 
 }
 
 // The stream brings packets that may be cut anywhere, a packet is whole when its length is there
+// It returns when the stream ended or names a length no packet has, the session is over then
 async function readPackets(readable: ReadableStream<Uint8Array>, take: (packet: Uint8Array) => void): Promise<void> {
   const reader = readable.getReader();
   let pending = new Uint8Array(0);
@@ -108,11 +110,17 @@ async function readPackets(readable: ReadableStream<Uint8Array>, take: (packet: 
           length = length * 256 + pending[index]!;
         }
 
+        if (length > maxMessage) {
+          return;
+        }
+
         if (pending.length < size + length) {
           break;
         }
 
-        take(pending.slice(size, size + length));
+        const packet = pending.slice(size, size + length);
+
+        readMessage(() => take(packet));
         pending = pending.slice(size + length);
       }
     }
@@ -143,6 +151,7 @@ export async function openWebTransport(url: string, info: WebTransportInfo, even
     }
 
     waiting.clear();
+    transport.close();
     events.lost();
   };
 
@@ -183,7 +192,7 @@ export async function openWebTransport(url: string, info: WebTransportInfo, even
           break;
         }
 
-        take(value);
+        readMessage(() => take(value));
       }
     } catch {
       // The session ended
@@ -260,6 +269,7 @@ class ModuleTransport implements Transport {
       if (this.open) {
         this.open = false;
         this.failAll();
+        session.close();
         this.events?.lost();
       }
     };
@@ -347,6 +357,11 @@ class ModuleTransport implements Transport {
 
               for (let index = 1; index < size; index++) {
                 length = length * 256 + pending[index]!;
+              }
+
+              if (length > maxMessage) {
+                aborted();
+                throw new AnsekaiError("network_error");
               }
 
               if (pending.length >= size + length) {

@@ -159,7 +159,7 @@ One open WebSocket for a module. Every call and every change is one JSON text. T
 - `listen(events)`: sets or clears the events receiver. Called by `Connection.replace`.
 - `send(call)`: rejects with `network_error` if the socket is not open. Otherwise takes a new id, starts a timer that rejects with `timeout` and forgets the id, stores the pending entry and sends `{id, method, params (or {}), token}` as JSON. Resolves with an `Answer`. Note: a call that timed out may still be answered later; the answer is ignored because the id is gone.
 - `file(head, body, move)`: does not use this socket; calls `moveFile` so file bytes never wait in front of other calls.
-- `take(text)` (private): parses the JSON. If it has `event`, it is a server change: pushed to `events`. Otherwise it finds the pending entry by `id`, clears the timer, and resolves with `toAnswer(JSON.stringify(message.reply))`, or rejects with the error `toAnswer` threw. Unknown ids are ignored. Invalid JSON would throw inside the message handler (unclear: no guard here).
+- `take(text)` (private): parses the JSON. If it has `event`, it is a server change: pushed to `events`. Otherwise it finds the pending entry by `id`, clears the timer, and resolves with `toAnswer(JSON.stringify(message.reply))`, or rejects with the error `toAnswer` threw. Unknown ids are ignored. A message that can not be read is dropped (`readMessage`).
 - `failAll()` (private): rejects every waiting call with `network_error`, clears timers and the map.
 - `close()`: fails all, closes the socket.
 
@@ -169,6 +169,7 @@ Opens a WebSocket to `<url with http replaced by ws>/api/socket?key=<gameKey>&mo
 #### `moveFile(http, head, body, move)`
 Moves one file on a WebSocket of its own at `<ws url>/api/socket/file`. Protocol: after open, send the head as JSON text, then (for an upload) the bytes as binary messages. The server answers with a JSON text (`status`, `headers`, `body`, `length`), then (for a download) binary messages with the bytes. It finishes when the head is in and the received bytes reach `length`. Details:
 - `binaryType` is `arraybuffer`.
+- A head that is not JSON fails with `network_error`.
 - `finish(error)` runs once: removes the abort listener, closes the socket, then rejects with the error or with `network_error` if there was no reply, otherwise joins the received pieces into one `Uint8Array` and resolves `{...reply, bytes}`.
 - Abort: if `move.signal` is already aborted it fails with `aborted` at once; otherwise it listens for abort.
 - Upload loop: reads the Blob with `pieces(body, filePiece)`; before each piece it waits (10 ms steps) while `socket.bufferedAmount > fileAhead`, so a slow network does not fill memory; stops if done; reports `onProgress(sent, body.size)`. A read error becomes `read_failed`.
@@ -211,13 +212,13 @@ Turns a hex string into bytes (two characters per byte). No validation: bad hex 
 Creates a `WebTransport` session. If `info.certificateHash` is set, it passes `serverCertificateHashes` with algorithm `sha-256` so the browser trusts that certificate; otherwise default trust. It races `transport.ready` against a timer. On failure it closes the session and throws `AnsekaiError("timeout")` or `network_error`. The timer is cleared in `finally`. Called by `openWebTransport` and `openModules`.
 
 #### `readPackets(readable, take)`
-Reads a stream of bytes that may be cut anywhere and cuts it into packets. Each packet is `varint length + payload`. The first byte of the varint gives its size (`1 << (first >> 6)`: 1, 2, 4 or 8 bytes); the length is read big-endian from the rest (the top two bits are masked). When enough bytes exist, `take(payload)` is called and the buffer advances. Returns when the stream ends or throws (the session ended; the catch is silent). The caller turns the end into `lost`. Edge: the 8-byte form is read (arithmetic uses multiplication to avoid 32-bit overflow), but it is never written by this SDK. The buffer is rebuilt with `concat` on every chunk, so very large packets in tiny chunks cost copying.
+Reads a stream of bytes that may be cut anywhere and cuts it into packets. Each packet is `varint length + payload`. The first byte of the varint gives its size (`1 << (first >> 6)`: 1, 2, 4 or 8 bytes); the length is read big-endian from the rest (the top two bits are masked). When enough bytes exist, `take(payload)` is called and the buffer advances. `take` runs through `readMessage`, a packet that can not be read is dropped alone. Returns when the stream ends or throws (the session ended; the catch is silent), and when a length is above `maxMessage` (16 MiB). The caller turns the end into `lost`. Edge: the 8-byte form is read (arithmetic uses multiplication to avoid 32-bit overflow), but it is never written by this SDK. The buffer is rebuilt with `concat` on every chunk, so very large packets in tiny chunks cost copying.
 
 #### `openWebTransport(url, info, events, timeoutMs)`
 Opens a session for a room and returns a `WebTransportPipe`. Steps: `connect`, create one bidirectional stream (for what must arrive) and a datagram writer. Inside:
-- `open` flag and `lost()`: runs once; rejects all waiting calls with `network_error`, clears them, and calls `events.lost()`.
+- `open` flag and `lost()`: runs once; rejects all waiting calls with `network_error`, clears them, closes the session, and calls `events.lost()`.
 - `take(bytes)`: if the first byte is not `packets.reply` it is given to `events.packet`. A reply is read with `WireReader`: skip the type byte, `varint` id, `varint` status, then a `value` (the body, `{}` if null). It finds the waiting entry by id and removes it; status 400+ rejects with `AnsekaiError(body.error ?? "room_error", status)`, else resolves with the body.
-- Readers: one loop over the stream (`readPackets`) and one over incoming datagrams; both feed `take`. `transport.closed` also triggers `lost`.
+- Readers: one loop over the stream (`readPackets`) and one over incoming datagrams; both feed `take` through `readMessage`, so a packet that can not be read is dropped alone. `transport.closed` also triggers `lost`.
 - `onStream(packet)`: writes `varint length + packet` on the stream; a write error calls `lost`.
 - `onDatagram(packet)`: if closed, nothing; if bigger than `maxDatagram`, uses the stream; else writes it as a datagram and ignores errors (a lost datagram is fine, the next says the same or more).
 The returned pipe: `say` rejects at once with `room_not_found` when closed, else sends a `packets.call` packet (type byte, varint id, text `type`, value `data`) on the stream and waits for the reply (there is no timeout on `say` here; (unclear: the caller in rooms.ts may add one)). `input` sends a `packets.input` datagram; `raw` sends given bytes as datagram; `pong` sends `packets.pong` with an f64 time; `ack` sends `packets.ack` with a varint sequence; `close` sets `open=false` and closes the session. Caller: `rooms.ts`.
@@ -229,10 +230,10 @@ Shared UTF-8 encoder/decoder, and a cache map `infos` from server URL to the pro
 Same shape as the one in `websocket.ts`.
 
 #### `class ModuleTransport` (private, implements `Transport`)
-The module road over WebTransport: the same JSON calls and changes as the WebSocket, on one stream, each message framed `varint length + UTF-8 JSON`. Constructor takes the session, the stream writer, the readable stream and the timeout; it starts `readPackets` (each packet decoded to text and passed to `take`) and calls `lost` (set `open=false`, fail all, tell events) when the stream or the session ends.
+The module road over WebTransport: the same JSON calls and changes as the WebSocket, on one stream, each message framed `varint length + UTF-8 JSON`. Constructor takes the session, the stream writer, the readable stream and the timeout; it starts `readPackets` (each packet decoded to text and passed to `take`) and calls `lost` (set `open=false`, fail all, close the session, tell events) when the stream or the session ends.
 - `listen(events)`: same as the WebSocket one.
 - `send(call)`: rejects with `network_error` if closed; otherwise like `SocketTransport.send` but writes the framed text; a write error closes the transport.
-- `file(head, body, move)`: moves one file on a new bidirectional stream of the same session. It rejects with `network_error` if the session is closed. It writes a zero byte, then the head framed (`varint length + JSON`), then the body pieces (64 KiB each, `onProgress` after each), then closes the writing side. Reading the answer: first a framed JSON head (`status`, `headers`, `body`, `length`), then the bytes of a download until the stream ends; the bytes that came in the same chunk as the head are kept. Abort: the listener cancels the writer and reader; afterwards an `aborted` error is thrown. If there was no head, or fewer bytes than `length` arrived, it throws `network_error`. QUIC flow control keeps the pace, so there is no buffer wait like the WebSocket has. The abort listener is removed in `finally`. Any non-`AnsekaiError` becomes `network_error`.
+- `file(head, body, move)`: moves one file on a new bidirectional stream of the same session. It rejects with `network_error` if the session is closed. It writes a zero byte, then the head framed (`varint length + JSON`), then the body pieces (64 KiB each, `onProgress` after each), then closes the writing side. Reading the answer: first a framed JSON head (`status`, `headers`, `body`, `length`), then the bytes of a download until the stream ends; the bytes that came in the same chunk as the head are kept. Abort: the listener cancels the writer and reader; afterwards an `aborted` error is thrown. If there was no head, its length is above `maxMessage`, or fewer bytes than `length` arrived, it throws `network_error`. QUIC flow control keeps the pace, so there is no buffer wait like the WebSocket has. The abort listener is removed in `finally`. Any non-`AnsekaiError` becomes `network_error`.
 - `take(text)` (private): same as `SocketTransport.take`.
 - `failAll()` (private): same.
 - `close()`: `open=false`, fail all, close the session.
@@ -277,8 +278,8 @@ Callers: `webtransport.ts` (`say`, `input`, `pong`, `ack`) and `rooms.ts`.
 #### `class WireReader` (internal)
 Reads a packet from a `Uint8Array` (it keeps a `DataView` over the same memory, respecting `byteOffset`). Public `offset`.
 - `done` (getter): true when the whole packet has been read.
-- `need(bytes)` (private): throws `Error("a packet of the room is broken")` if fewer bytes remain. Every read goes through it.
-- `byte()`, `varint()` (accumulates with multiplication; no limit on length, so a stream of 0xff bytes would read until the data ends, then fail through `need`), `f32()`, `f64()`, `text()` (varint length, then UTF-8 decode).
+- `need(bytes)` (private): throws `Error("a packet of the room is broken")` if fewer bytes remain or the size is not a safe whole number. Every read goes through it.
+- `byte()`, `varint()` (accumulates with multiplication; 10 bytes at most, a longer one throws), `f32()`, `f64()`, `text()` (varint length, then UTF-8 decode).
 - `value(depth = 0)`: reads a tag and the value: nil gives `null`; false/true; int decodes zig-zag (`raw` even gives `raw/2`, odd gives `-(raw+1)/2`); float; text; vector gives a new `Vector3`; list and map read their count then items (a map key is text; later duplicate keys overwrite). Unknown tag or depth above 32 throws "a packet of the room is broken". Edge: a huge `count` in a bad packet loops until `need` fails, which is safe but can take work.
 
 Callers: `webtransport.ts` (the reply of a room call) and `rooms.ts`.
@@ -291,6 +292,8 @@ Callers: `webtransport.ts` (the reply of a room call) and `rooms.ts`.
 | `fileAhead` (websocket.ts) | 1024 * 1024 | Bytes allowed to wait in the socket before sending the next piece (checked every 10 ms) |
 | `maxDatagram` (webtransport.ts) | 1000 | Room packets bigger than this go on the stream, not as a datagram |
 | file piece on WebTransport | 64 * 1024 | Size of the pieces read from a Blob in `ModuleTransport.file` |
+| `maxMessage` (transport.ts) | 16 * 1024 * 1024 | Longest message of a server on TCP or WebTransport, a longer length ends the connection |
+| `maxVarint` (wire.ts) | 10 | Bytes of the longest number read, 64 bits |
 | `maxDepth` (wire.ts) | 32 | Deepest nesting of values written or read |
 | `http.timeoutMs` | from `HttpOptions` (set in client.ts) | Timeout for opening sockets, waiting for a call answer, and the WebTransport `ready` race |
 | WebSocket path | `/api/socket?key=&module=` | Module calls and changes |

@@ -38,7 +38,7 @@ Roles:
 - `http.ts`: one function `request` for every HTTP call; `locate` for the home.
 - `websocket.ts`, `webtransport.ts`, `link.ts`: the live roads, each implements `Transport`.
 - `rooms.ts`: `Rooms` (HTTP calls and joining) and `Room` (the live object).
-- `wire.ts`: the binary format; `timeline.ts`: interpolation; `storage.ts`: where the session is kept; `errors.ts`: the one error class; `index.ts`: the public surface.
+- `wire.ts`: the binary format; `timeline.ts`: interpolation; `listeners.ts`: calling listeners and reading messages; `storage.ts`: where the session is kept; `errors.ts`: the one error class; `index.ts`: the public surface.
 
 ## 2. Main data flows
 
@@ -51,9 +51,9 @@ Data.get -> Auth.call("data.get", params)
       lane = call.lane ?? "data"; await lane.moving
       lane.active.send(call)               (HTTP at first)
          httpTransport -> request():
-            await locate()                 (once: stored home or GET /api/network/home)
+            await locate()                 (once: GET /api/network/home of the origin, the stored home without an answer)
             fetch POST path from routes    (headers X-Ansekai-Key, Authorization)
-            421 + home  -> moveHome, retry once
+            421         -> moveHome (only of the origin or the home), retry once
             503 busy    -> wait retryAfter * random(0.5..1.5), up to 3 times
             error       -> AnsekaiError(code, status, retryAfter)
          <- Answer { body, protocol?, browser?, lane?, files? }
@@ -113,7 +113,7 @@ Storage.upload/download -> Connection.transportOf("storage") + fileRoadOf("stora
 | State | Where | Notes |
 |---|---|---|
 | Session (token, player, expiry) | `Auth` fields, saved as JSON under `ansekai.<gameKey>.session` in `SessionStorage` | `localStorage` in browsers, memory otherwise; restored once |
-| Home | `HttpOptions.url`, key `ansekai.home.<gameKey>` | forgotten after a network failure when it differs from the origin |
+| Home | `HttpOptions.url`, key `ansekai.<gameKey>.home` as `{origin, home}` | asked at every start and after a network failure; the stored one is used while the origin gives no answer, one of another origin is dropped |
 | Content bundle | key `ansekai.content.<gameKey>.<language>` | `ETag` kept; offline the kept one is used |
 | Lanes (active road, wish, listener, moving) | memory in `Connection` | lost on page close |
 | Realtime watches, last revision per path | memory in `Realtime` | rebuilt by `refresh` after reconnect |
@@ -134,9 +134,10 @@ JavaScript is single threaded here, so there are no locks. Concurrency is by pro
 
 ## 5. How it fails and recovers
 
-- Network failure or timeout: `request` throws `network_error` or `timeout` (status 0). Status 0 errors never move a lane. A first failure may drop a stale remembered home and retry once.
+- Network failure or timeout: `request` throws `network_error` or `timeout` (status 0). Status 0 errors never move a lane. When a home does not answer, the origin is asked again and the call goes to the new home once; without a new one the home stays and the call fails.
 - Server busy: 503 `busy` retried 3 times with random spread; after that `AnsekaiError("busy")`.
-- Wrong server: 421 with `home` moves there and retries once.
+- Wrong server: 421 with a `home` that counts moves there and retries once.
+- A message that can not be read is dropped alone (`readMessage`); a length above 16 MiB on TCP or WebTransport ends the connection. A listener of the game that throws is reported and stops nothing (`tell`).
 - Failed road move: ignored, the old road stays.
 - Lost live connection: `Connection.drop`/`lost` puts the lane back on HTTP and tells the listener; `Realtime` reconnects with back-off 1 s to 30 s and catches up by revision.
 - Ended session: `not_signed_in` or `token_expired` runs `Auth.finish`, listeners hear a signed-out player.
@@ -146,8 +147,9 @@ JavaScript is single threaded here, so there are no locks. Concurrency is by pro
 
 ## 6. Security boundaries
 
-- **Trusted**: the server address given by the game, the headers of server answers (road hints), and the server's `home` answer. Hints are only used to pick a road among those the client can reach, never to run code.
-- **Checked**: `browserModes` keeps only `webtransport` and `websocket`; `setFileRoad` ignores invalid values; `Sealer` throws `unsupported_encryption` for an unknown cipher; link keys come only over TLS (links are used only if `keyExchange` is `tls`); the wire reader limits depth to 32 (`maxDepth`); a broken body or saved JSON becomes null or is removed.
+- **Trusted**: the server address given by the game and the headers of server answers (road hints). Hints are only used to pick a road among those the client can reach, never to run code.
+- **Addresses of servers** (homes, rooms on another server, region probes, the stored home): `serverAddress` takes `http` and `https` without a user in them, and only `https` when the game was given `https`. Only the origin and the current home may name a home, the server of a room may not.
+- **Checked**: `browserModes` keeps only `webtransport` and `websocket`; `setFileRoad` ignores invalid values; `Sealer` throws `unsupported_encryption` for an unknown cipher; link keys come only over TLS (links are used only if `keyExchange` is `tls`); the wire reader limits depth to 32 (`maxDepth`) and a number to 10 bytes; a sealed packet of the server counts once (`Sealer.accept`); times and places that are not finite numbers are never drawn; a broken body or saved JSON becomes null or is removed.
 - **Not done here**: the SDK does not check the session expiry date, does not enforce data limits (value 12 KB, 100 keys, 32 subscriptions, key 1 to 128 chars; the server does) and does not dedup UDP resends (unclear: how the server dedups).
 - The game key is sent as `X-Ansekai-Key` or `key=` in the URL of sockets; the token goes in `Authorization`.
 - `link.ts` is Node only, loaded by dynamic import, never imported statically from browser reachable code.
@@ -163,6 +165,9 @@ JavaScript is single threaded here, so there are no locks. Concurrency is by pro
 | match poll / `onAssigned` poll | 1000 / 2000 ms |
 | region ping rounds | 3 |
 | WebTransport open timeout | 4000 ms |
+| wait for the origin at a start with a known home | 3000 ms |
+| longest message on TCP or WebTransport | 16 MiB |
+| late packets of a link that still count | 64 behind the newest |
 | room clock smoothing / render delay | 0.2 / 0.1 s |
 | Self packet header / tag | 25 / 16 bytes |
 | UDP resend | 250 ms |
@@ -184,15 +189,18 @@ Tests are `test/*.test.mjs`, run by `npm test` (`tsc` then `node --test`). They 
 | `cache.test.mjs` | cache tier, ends, missing and taken keys |
 | `content.test.mjs` | languages, ETag, offline, remote config |
 | `files.test.mjs` | upload, download ranges, links, errors |
-| `home.test.mjs` | home lookup, remembered home, 421 move |
+| `home.test.mjs` | home lookup, remembered home, 421 move, which addresses count |
+| `link.test.mjs` | TCP and UDP against a server of the test: packets count once, broken ones are dropped |
 | `realtime.test.mjs` | subscribe, delivery, reconnect, ping, moves of the connection |
 | `browser.test.mjs` | browser road choice: WebTransport then WebSocket, Node reaching UDP |
-| `rooms.test.mjs` | current room, join, match, cancel, `onAssigned` |
-| `timeline.test.mjs` | `Timeline`, room clock and ping, binary format, datagram acks |
+| `rooms.test.mjs` | current room, join, match, cancel, `onAssigned`, addresses of rooms and probes |
+| `timeline.test.mjs` | `Timeline`, room clock and ping, binary format, datagram acks, broken packets |
+| `websocket.test.mjs` | a quiet socket answers the ping of the server, a broken message ends nothing |
+| `webtransport.test.mjs` | the pipe of a room over a session in memory |
 | `live.test.mjs` | auth, data and realtime against a real server |
 | `move.mjs` | helper, not run by the `*.test.mjs` glob (unclear: used by which test) |
 
-Not covered by a named test: `link.ts` (TCP/UDP) and `webtransport.ts` module road (unclear: no test file name suggests them).
+Not covered by a named test: the module road and the file streams of `webtransport.ts`.
 
 ## 9. How to add or change
 
