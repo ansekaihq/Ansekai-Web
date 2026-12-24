@@ -56,6 +56,7 @@ Aşağıdaki yollar bölüm dosyalarında yazıldığı gibidir. "test" satırla
 | `test/files.test.mjs` | storage modülü (dosyalar) | [part-2.md](part-2.md#testfilestestmjs--storage-modülü-dosyalar) |
 | `test/home.test.mjs` | oyunun home sunucusunu bulma | [part-2.md](part-2.md#testhometestmjs--oyunun-home-sunucusunu-bulma) |
 | `test/link.test.mjs` | testin sunucusuna karşı TCP ve UDP linkleri | [part-2.md](part-2.md#testlinktestmjs--testin-sunucusuna-karşı-tcp-ve-udp-linkleri) |
+| `test/lost.test.mjs` | cevabı hiç gelmeyen çağrılar ve dosyalar | [part-2.md](part-2.md#testlosttestmjs--cevabı-hiç-gelmeyen-çağrılar-ve-dosyalar) |
 | `test/live.test.mjs` | gerçek sunucuda testler (ortam değişkeni yoksa atlanır) | [part-2.md](part-2.md#testlivetestmjs--gerçek-bir-sunucuya-karşı-testler-ayarlanmadıkça-atlanır) |
 | `test/move.mjs` | elle çalıştırılan betik, npm test çalıştırmaz | [part-2.md](part-2.md#testmovemjs--elle-çalıştırılan-bir-betik-otomatik-test-değil) |
 | `test/realtime.test.mjs` | sahte WebSocket üzerinde realtime modülü | [part-2.md](part-2.md#testrealtimetestmjs--sahte-bir-websocket-üzerinde-realtime-modülü) |

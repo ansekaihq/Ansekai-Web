@@ -78,14 +78,15 @@ Calls `auth.upgrade` (needs a session) and then `keep`. A guest becomes a full a
 #### `Auth.upgradeGoogle(idToken)`
 Same but with a Google token.
 
-#### `Auth.keep(answer)` (private)
-Replaces the player inside the current session, writes it to storage, announces to listeners. If there is no session it just returns the player.
+#### `Auth.keep(params)` (private)
+Upgrades the guest: calls `auth.upgrade` through `call`, then puts the new player into the session that asked for it and saves it. When the game signed someone else in meanwhile that session stays as it is. Returns the player of the answer. Used by `upgrade` and `upgradeGoogle`.
 
 #### `Auth.logout()`
-Waits for restore, remembers the token, runs `finish` (forgets locally first) and then tells the server `auth.logout`. The player is gone locally even if the server cannot be reached (but then the send throws after the local clean-up).
+Signs out: the player is gone from this device at once, then `auth.logout` tells the server. It takes a turn like a sign in, so the answer of a sign in the game asked for before it signs nobody in. Without a session no call goes out.
 
 #### `Auth.me()`
 Asks `auth.me` and returns the player or null. On `not_signed_in` or `token_expired` it calls `finish`; `not_signed_in` returns null, `token_expired` is rethrown once. Other errors are rethrown.
+Only the session it asked about ends with `not_signed_in` or `token_expired`, one that came meanwhile stays.
 
 #### `Auth.currentPlayer` (getter)
 The player without asking the server. It is null until a saved session has been read (call `token()`/`onChange` first).
@@ -98,15 +99,16 @@ Waits for `restore`, returns the token or null. Used by `Storage`, `Rooms`, and 
 
 #### `Auth.call(method, params, needsPlayer = true, road = {})`
 The door for other modules. Gets the token; if there is none and `needsPlayer`, throws `not_signed_in`. Then `connection.send({method, params, token, ...road})`. `road` is `lane`/`onLane`, used by `Plugins`. If the server answers `not_signed_in` or `token_expired`, `finish` runs so the session is gone everywhere, then the error is rethrown. Callers: all modules. Modules pass `needsPlayer=false` for calls a guest-less client may make (realtime reads, storage info/url, plugins).
+An error that ends a session ends the one whose token the call carried. When it comes late and a newer session is here, that one stays.
 
 #### `Auth.onChange(listener)`
 Adds the listener, and after `restore` calls it once with the current player. Returns a function that removes it. Used by `Realtime` (to refresh subscriptions on sign in/out).
 
-#### `Auth.start(session)` (private)
-Waits for restore (so an old saved session does not overwrite the new one later), sets the session, saves JSON to storage, announces.
+#### `Auth.start(method, params)` (private)
+Sends a sign in (`register`, `login`, `guest`, `google`) and keeps its answer as the session. Every sign in and sign out takes a turn (`turns`), the session remembers the one it comes from (`turn`): an answer whose turn is older than that comes too late and throws `aborted`. It awaits `restore` first so an old saved session cannot overwrite the new one. Saves, announces, returns the player.
 
-#### `Auth.finish()` (private)
-Clears session, removes the storage key, announces.
+#### `Auth.finish(token)` (private)
+Ends the session with this token: clears the field, removes the saved one, announces. Nothing happens when the session here has another token.
 
 #### `Auth.announce()` (private)
 Calls every listener with `currentPlayer`, through `tell`.
@@ -255,6 +257,12 @@ A map from error code to a human sentence (for example `invalid_key`, `email_tak
 
 #### `AnsekaiError` (class, extends `Error`)
 Fields: `code` (for programs), `status` (HTTP status, 0 if none), `retryAfter` (seconds, 0 if none), and optional `protocol`, `browser`, `lane` (hints the server may attach to a refused call: the connection the module wants, what a browser takes for TCP/UDP, a road of its own). `name` is `"AnsekaiError"`. The `message` is for people. Thrown by every module; check `error.code`.
+`unsure` is true when no answer came and the server may have run the call: with `connection_lost`, with a `timeout`, and with a `network_error` of a write over HTTP in a browser, which doesn't say whether it left. A read is never unsure.
+
+#### `goesTwice(method)`, `unanswered(code, method, left = true)`
+`goesTwice` says whether a method changes nothing, or nothing more the second time, like `data.get`. Only those are sent again by themselves. A new method that only reads goes into its list, one that writes never does.
+
+`unanswered` makes the error of a call without an answer: a write that left gives `connection_lost` (or `timeout`) with `unsure` set, a read and a call that never left give the plain code.
 
 ### `src/files.ts` — the `Storage` module (cloud files)
 
@@ -310,9 +318,11 @@ No network: builds the link `/api/storage/file?id=...&key=<gameKey>` for a publi
 
 #### `Storage.overRoad(head, body, signal)` (private)
 Asks `connection.transportOf("storage")` and `fileRoadOf("storage")`. Builds a list of attempts: the lane's own `file` function if it is WebTransport; else a separate WebTransport session via `session()` (when allowed); then the WebSocket `moveFile`. Each failure that is not `aborted` and has status 0 moves to the next attempt; a server answer (status not 0) or abort is thrown. A reply with an error status becomes an error via `fileError`. Returns null when HTTP must take it.
+An upload that ends `unsure` left whole and may be a file already: its error is thrown instead of trying the next road, which would make a second file.
 
 #### `Storage.session()` (private)
 Opens (once) a WebTransport session for files only with `openModules(http, "storage")`. A lost session clears the cache so it opens again next time. A failure sets `noWebTransport = true` so files use the WebSocket from then on.
+One that ended only forgets itself, never the session opened after it.
 
 #### `Storage.close()`
 Closes that session.
@@ -325,6 +335,7 @@ Builds headers, picks the content type (given, else text/plain for strings, else
 
 #### `Storage.fetch(path, init, retried)` (private)
 `locate`, fetch. A failure is `aborted` (AbortError) or `network_error`. Reads `X-Ansekai-Files` (`setFileRoad`) and `X-Ansekai-Protocol`/`X-Ansekai-Browser` (`hint`). On 421 it retries once if `moveHome` says so, unless the body is a stream (it cannot be sent twice). Not ok becomes `AnsekaiError`.
+A fetch that failed becomes an error through `fetchFailed`.
 
 ### `src/http.ts` — HTTP plumbing, home lookup and retries
 
@@ -358,14 +369,19 @@ When the home `silent` does not answer, the origin is asked again (one question 
 #### `wait(ms)` (private)
 A promise that resolves after a timer.
 
+#### `fetchFailed(error, repeatable)`
+Why a fetch failed: `timeout`, `network_error`, or `connection_lost` when Node says that an open connection broke. `unsure` stays false for a read and when Node says that no connection opened (`neverOpened`). A browser tells no reason, a write is unsure there.
+
 #### `RequestOptions` (private type)
 `{ method: "GET"|"POST", token?, body? }`.
+`name` is the method of a module it carries, like `data.set`, so `goesTwice` can tell what may go again.
 
 #### `browserModes(value)`
 Keeps only `"webtransport"` and `"websocket"` from a list; undefined if not an array or nothing is left. Used by `files.ts` and `request`.
 
 #### `request(options, path, call, onProtocol?, onLane?, onFiles?, retried = false, busyTries = 0)`
 The single door for HTTP. Steps: `locate`; headers `X-Ansekai-Key`, JSON content type if there is a body, bearer token; fetch with timeout. On a thrown fetch error: if not yet retried and `askAgain` found another home, retry once there; else `timeout` or `network_error`. Reads headers: `X-Ansekai-Protocol` (calls `onProtocol` if one of websocket/webtransport/tcp/udp, with `X-Ansekai-Browser`), `X-Ansekai-Lane`, `X-Ansekai-Files`. Parses the JSON body (null on failure). 421: retry once if `moveHome` says there is another server to go to. 503 with error `busy`: wait the `retryAfter` (or 1 second) times a random 0.5 to 1.5, then retry, up to 3 times (the random spread keeps a crowd from coming back all together). `retryAfter` is `body.retryAfter`, else the `Retry-After` header as a number, else 0. Not ok: throws `AnsekaiError(body.error ?? "server_error", status, retryAfter)`. Otherwise returns the body. Callers: `httpTransport` (part 2), `Rooms.call`, `link.ts openSession`.
+When the home doesn't answer, the origin is asked where the game lives now in any case, so the next call goes to the right place. This one goes there only when it isn't `unsure`.
 
 ### `src/index.ts` — public exports
 
@@ -414,6 +430,7 @@ Too short gives null. Uses nonce with first byte 1 (so the two directions never 
 
 #### `LinkTransport` (abstract class, implements `Transport`)
 Common part of TCP and UDP. Has `pending` (map by call id), `events`, a counter `nextId` from 1.
+It remembers when it was used and when the server was last heard, `closed` once it ended, and `left`, what to do when no call waits anymore.
 
 #### `LinkTransport.constructor(session, timeoutMs)`
 Builds the `Sealer` and keeps the per-call timeout (the HTTP `timeoutMs` of the client).
@@ -435,6 +452,7 @@ For the binary room format; the reply comes back as bytes.
 
 #### `LinkTransport.request(data, entry)` (private)
 Creates the pending entry with a timeout (`AnsekaiError("timeout")`), for UDP a resend interval that re-seals and writes the same call every 250 ms until it settles (note that each resend seals again with a new counter), then writes the sealed packet.
+A link that ended refuses the call at once with `network_error`, it never left. When a call waited its whole time and nothing at all was heard since, the link is gone (a router or the server forgot it): its owner hears `lost` and it closes once the other calls ended.
 
 #### `LinkTransport.take(packet)`
 Opens the packet; one that can not be read is dropped (`readMessage`). A push (kind 3): payload whose first byte is 0x80 or more is binary room data to `pushBytes`, otherwise text to `push`. A response (kind 2) finds the pending entry; unknown id is ignored (a resend can answer twice). Settles with bytes (`raw`) or `toAnswer(text)`.
@@ -443,7 +461,10 @@ Opens the packet; one that can not be read is dropped (`readMessage`). A push (k
 Clears timers, deletes the entry, runs the finish; does nothing if already settled.
 
 #### `LinkTransport.close()`
-Rejects every pending call with `network_error` and closes the socket.
+Ends the link: every waiting call is rejected (`ended`: a write with `connection_lost`, a read with `network_error`) and the socket is closed.
+
+#### `LinkTransport.stale()`, `LinkTransport.retire()`, `LinkTransport.ended()`
+`stale` is true for a link that ended or was quiet for more than 4 minutes, the server forgets one after five. `Connection` doesn't give it a call. `retire` closes it once no call waits. `ended` rejects what waits, the TCP socket calls it when it closes by itself.
 
 #### `UdpTransport` (class)
 Constructor `(session, host, timeoutMs)`. Creates a connected UDP socket (udp6 if the host has a colon), listens for messages, ignores errors, `unref`s the socket so it does not keep Node alive. `write` sends and swallows errors (the resend covers the first packet while the socket connects). `shut` closes.
@@ -485,6 +506,7 @@ Access is `public | players | shared | server`. A node has path, value, version,
 
 #### `Listener`, `Check`, `Page`, `Snapshot`, `Missed` (private types)
 `Page = {entries, next}`; `Snapshot` is a page with `revision`; `Missed = {revision, reset, changes}`.
+`Watch` is one listener with what it heard: for every path the newest revision, and whether it was deleted.
 
 #### Constants
 `module = "realtime"`, `pingMs` 20000, `udpPingMs` 5000 (a lost change has no other way to show up, and a router forgets a quiet road), `firstRetryMs` 1000, `lastRetryMs` 30000.
@@ -493,7 +515,7 @@ Access is `public | players | shared | server`. A node has path, value, version,
 True if the path equals the watched one or is under it; the empty path watches everything.
 
 #### `Realtime` (class)
-State: `watches` (path to listeners), `seen` (latest revision per path so a change that arrives twice is shown once), `revision`, `pinger`, `retry`, `retryMs`, `connecting`. It has an object `listener` for the connection: `push` parses a change and delivers it, `lost` reconnects, `moved` refreshes (the connection changed road).
+Fields: `connection`, `auth`, `watches` (path to its `Watch`es), `known` (for each watched path the revision up to which nothing of it is missing), `round` (goes up when everything stops, so an answer from before says nothing about what is heard after), `pinger`, `retry`, `retryMs`, `connecting`, and `listener`, what `Connection.live` calls.
 
 #### `Realtime.constructor(connection, auth)`
 Registers `auth.onChange`: after a sign in or out (what this client may hear changes) it refreshes subscriptions if a ping timer is running.
@@ -512,39 +534,41 @@ Registers `auth.onChange`: after a sign in or out (what this client may hear cha
 
 #### `Realtime.subscribe(path, listener)`
 Adds the listener and starts the live connection and the watch. Returns an unsubscribe function; when the last listener of a path leaves, `forget(path)` runs. A connection can listen to 32 paths at most (`too_many_subscriptions`). The listener first receives what is there now, then every change.
+Another listener on the same path hears what is there now too, and the first one hears nothing twice.
 
 #### `Realtime.close()`
 Clears watches and seen, stops the ping, retry and releases the connection.
 
 #### `Realtime.start(path)` (private)
-`connect` then `watch`; on failure `reconnect`.
+Connects, then watches the path. What the game stopped while the connection opened isn't asked for. A failure reconnects, unless everything stopped meanwhile.
 
 #### `Realtime.connect()` (private)
-Opens the live connection for module `realtime` once at a time. On success resets the retry delay and starts the ping.
+One connect at a time: `connecting` is the running one. A stop lets go of it, so a listen that starts right after a stop makes its own; `Connection.live` gives both the same connection.
 
 #### `Realtime.startPing()` (private)
 One interval (20 s, or 5 s for UDP); `unref`ed so it does not keep Node alive.
 
 #### `Realtime.ping()` (private)
-`realtime.ping` keeps the player's status fresh. If the revision differs from ours, `catchUp`. On `timeout` or `network_error` it drops the live connection; other errors mean the server works and are ignored.
+Asks `realtime.ping` for the revision of the game. The oldest in `known` counts: a path that was asked for later knows more than an older one may have missed, and when it is behind, `catchUp` asks from there. A revision below what a path knew when the ping left means that the game started counting again: what the listeners heard is forgotten and every path is asked for again. No answer (`timeout`, `network_error`) drops the connection, a refusal doesn't.
 
-#### `Realtime.catchUp()` (private)
-`realtime.sync` since our revision. If the server says `reset` it refreshes everything; else it delivers the missed changes.
+#### `Realtime.catchUp(since)` (private)
+Calls `realtime.sync` with `since`. `reset` (too much was missed) refreshes every path. Otherwise it delivers the changes and every path knows the new revision.
 
 #### `Realtime.refresh()` (private)
 Watches every path again one by one (shows what changed meanwhile).
 
-#### `Realtime.watch(path)` (private)
-`realtime.subscribe`, delivers every entry (paging with `list` and `after`), then, for known paths under the watched one that the server no longer has, delivers a deleted change. Raises `revision`.
+#### `Realtime.watch(path, round)` (private)
+Tells the server to send the changes of a path (`realtime.subscribe`) and delivers what is there, page by page. What a listener knew under the path and the pages don't have was deleted meanwhile and is delivered as deleted, once. Then `known` has the revision of the page. It stops in the middle when the path or everything was stopped (`round`).
 
 #### `Realtime.deliver(change)` (private)
-Ignores a change whose revision is not newer than the one seen. Stores it and calls every listener whose watched path covers it (listeners are copied first so one may unsubscribe inside, and called through `tell`).
+Gives a change to every listener whose path covers it and that didn't hear this revision yet. One that stopped while another heard the change hears nothing more.
 
 #### `Realtime.forget(path)` (private)
 If nothing is watched anymore, clears and stops; else sends `realtime.unsubscribe` (errors ignored).
 
 #### `Realtime.stop()` (private)
 Clears ping and retry timers and releases the connection.
+`round` goes up and `connecting` and `known` are let go, so nothing from before touches a listen that starts after it.
 
 #### `Realtime.reconnect()` (private)
 Only when there are watches and no retry is waiting. Waits `retryMs` times a random 0.5 to 1 (so clients do not all hit a returning server together), doubles `retryMs` up to 30 s, then connects and refreshes, retrying on failure.
@@ -628,6 +652,7 @@ Says `leave` (errors ignored) and ends the room locally.
 
 #### `Room.attach(open)`
 Called by `Rooms.join`. Opens the pipe with event callbacks (`push`, `packet`, `lost`; a loss sets `ended` and fires `lost` once) then says `hello` and stores `players`.
+A connection that broke under the first message is a `network_error`: the player isn't in the room without it.
 
 #### `Room.say(type, data)` (private)
 Rejects with `room_not_found` if ended or no pipe.
@@ -672,7 +697,9 @@ Holds `http` and `auth`. Rooms calls use `request` (HTTP) with the player's toke
 The newest open room that code, matching or the player sent this player to; null if none.
 
 #### `Rooms.match(template, options)`
-Region is the given or `nearestRegion()`. Remembers the current room id as `before`, POSTs `/api/rooms/match`, then polls `/api/rooms/current` every second. Returns when a room with another id appears. If the line forgot the player (`waiting` false, after a server restart or a long wait) it matches again. An abort signal rejects with `aborted`. Any error while polling (including `aborted`) cancels the line with `cancel()` and rethrows; an error from the very first `/api/rooms/match` call is thrown without that cancel.
+Waits in line for a room. Region: the given one or the nearest. It remembers the room the player was in, asks `rooms.match`, then looks every second at `rooms.current`: a room with another id ends the wait, and a line that forgot the player is taken again. When the answer of `rooms.match` got lost (`unsure`) the player may be in line, so the wait goes on.
+
+`signal` stops it at any moment: a question on its way is left as it is, only the call that takes the place in line is waited for, so the `rooms.cancel` after it finds the player there. A stop before the first place asks for none. When a newer wait began, no cancel goes out: a player has one place in line and it belongs to the newest.
 
 #### `Rooms.cancel()`
 `/api/rooms/cancel`; true if the player was waiting.
@@ -688,12 +715,14 @@ Region is the given or `nearestRegion()`. Remembers the current room id as `befo
 
 #### `Rooms.nearestRegion()`
 Pings each region's probe (`this.http.url` when the probe is an empty string; skipped when null or when `serverAddress` refuses it) and returns the fastest; the default when nothing answers. With fewer than two regions it does no pinging and returns the name of the first region (or the default if the list is empty).
+At most the first 32 regions are pinged, one that needs longer than 3 seconds for an answer is no close one.
 
 #### `Rooms.join(roomId, options)`
 Format defaults to binary. POST `/api/rooms/join` gives a ticket, server url, room info and WebTransport info. For a room on another server its address goes through the rule of `serverAddress` (`invalid_url` when it does not count, the ticket goes nowhere) and the target options point there (`fixed`, that server names no home). `room.attach` then picks the road: TCP/UDP link in Node if `keyExchange` is `tls` and `linkCipher` accepts the cipher; WebTransport when the mode asks for it, format is binary, info is present and available, with a 4 second timeout (on failure it gets a new ticket because the first was used); otherwise a WebSocket at `/api/socket?ticket=...` with the binary or JSON pipe. Returns the `Room`. The `/api/rooms/join` call itself always goes to the SDK's current server (`this.http`); only the link, WebTransport and WebSocket connections use the room's own server.
 
 #### `Rooms.onAssigned(listener)`
 Polls `current()` every 2 seconds; calls the listener when a new room id shows up. Failed checks are ignored, a listener that throws is reported and the polling goes on. Returns a stop function.
+An answer that comes after another player signed in is dropped.
 
 #### `Rooms.state()` (private)
 `/api/rooms/current`, `{room, waiting}`.
@@ -703,6 +732,7 @@ Polls `current()` every 2 seconds; calls the listener when a new room id shows u
 
 #### `Rooms.ping(server)` (private)
 One warm-up GET then 3 timed GETs of `/api/network/ping`; the best time in ms; null on any failure.
+Every ping waits `pingWaitMs` at most, or `timeoutMs` when that is less.
 
 #### `Rooms.playerToken()` (private)
 Token or throws `not_signed_in`.
@@ -758,11 +788,14 @@ Empties.
 | `assignedPollMs` | 2000 | `onAssigned` polling |
 | `matchPollMs` | 1000 | `match` polling |
 | `pingRounds` | 3 | timed region pings |
+| `pingWaitMs` | 3000 | longest wait for one ping of a region |
+| `maxRegions` | 32 | regions that are pinged |
 | `webTransportTimeoutMs` | 4000 | give up on WebTransport |
 | `clockSmoothing` | 0.2 | room clock smoothing |
 | `defaultDelay` | 0.1 s | render delay |
 | `headerSize`/`tagSize` (link.ts) | 25 / 16 | Self packet header/tag |
 | `resendMs` | 250 | UDP resend |
+| `forgottenMs` (link.ts) | 4 min | a link quiet for longer isn't used |
 | Session key | `ansekai.<gameKey>.session` | saved session |
 | Home key | `ansekai.<gameKey>.home` | `{origin, home}`: the remembered home and the address it belongs to |
 | Content key | `ansekai.content.<gameKey>.<language>` | saved content |
@@ -780,6 +813,8 @@ Empties.
 - Error codes missing from the `messages` map give the generic "The server said <code>." text.
 - Timers in realtime and the TCP/UDP link sockets are `unref`ed, so they alone do not keep Node alive. Whether a WebSocket or WebTransport connection keeps Node alive is (unclear: depends on the runtime); call `client.close()` before exit anyway.
 - UDP resends re-seal the same call with new counters; the server must ignore duplicates (unclear: how the server dedups).
+- Never send a write again after an error with `unsure`, it may have run. `goesTwice` says what may go again by itself.
+- After every `await` in `realtime.ts` compare `round`: the game may have stopped everything and started again.
 
 ## How to change it
 

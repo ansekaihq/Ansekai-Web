@@ -56,6 +56,7 @@ Paths below are as written in the part files. The "tests" rows are in `test/`, t
 | `test/files.test.mjs` | storage module (files) | [part-2.md](part-2.md#testfilestestmjs--the-storage-module-files) |
 | `test/home.test.mjs` | finding the game's home server | [part-2.md](part-2.md#testhometestmjs--finding-the-games-home-server) |
 | `test/link.test.mjs` | TCP and UDP links against a server of the test | [part-2.md](part-2.md#testlinktestmjs--tcp-and-udp-links-against-a-server-of-the-test) |
+| `test/lost.test.mjs` | calls and files whose answer never comes | [part-2.md](part-2.md#testlosttestmjs--calls-and-files-whose-answer-never-comes) |
 | `test/live.test.mjs` | tests on a real server (skipped unless env is set) | [part-2.md](part-2.md#testlivetestmjs--tests-against-a-real-server-skipped-unless-set) |
 | `test/move.mjs` | by-hand script, not run by npm test | [part-2.md](part-2.md#testmovemjs--a-by-hand-script-not-an-automatic-test) |
 | `test/realtime.test.mjs` | realtime module over a fake WebSocket | [part-2.md](part-2.md#testrealtimetestmjs--the-realtime-module-over-a-fake-websocket) |

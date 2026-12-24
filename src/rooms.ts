@@ -1,5 +1,5 @@
 import type { Auth } from "./auth.js";
-import { AnsekaiError } from "./errors.js";
+import { AnsekaiError, unanswered } from "./errors.js";
 import { locate, request, serverAddress, type HttpOptions } from "./http.js";
 import { readMessage, tell } from "./listeners.js";
 import type { Transport } from "./transport.js";
@@ -94,6 +94,8 @@ type Pipe = {
 const assignedPollMs = 2000;
 const matchPollMs = 1000;
 const pingRounds = 3;
+const pingWaitMs = 3000; // A server that needs longer is no close one
+const maxRegions = 32; // Regions whose servers are pinged, a game has a few
 const webTransportTimeoutMs = 4000; // A network that blocks UDP takes the WebSocket after this
 const clockSmoothing = 0.2; // How much one ping of the room moves the clock
 const defaultDelay = 0.1; // Seconds behind the server that other players are drawn, the server allows a shot this far back
@@ -160,7 +162,7 @@ function socketPipe(socket: WebSocket, events: PipeEvents): Pipe {
 
   socket.addEventListener("close", () => {
     for (const entry of waiting.values()) {
-      entry.reject(new AnsekaiError("network_error"));
+      entry.reject(unanswered("network_error", "room.say"));
     }
 
     waiting.clear();
@@ -237,7 +239,7 @@ function binarySocketPipe(socket: WebSocket, events: PipeEvents): Pipe {
 
   socket.addEventListener("close", () => {
     for (const entry of waiting.values()) {
-      entry.reject(new AnsekaiError("network_error"));
+      entry.reject(unanswered("network_error", "room.say"));
     }
 
     waiting.clear();
@@ -484,9 +486,12 @@ export class Room<Message = unknown> {
       },
     });
 
-    const body = (await this.say("hello")) as { players: string[] };
-
-    this.players = body.players;
+    try {
+      this.players = ((await this.say("hello")) as { players: string[] }).players;
+    } catch (error) {
+      // Whether the room heard it or not, this player isn't in it without the connection
+      throw error instanceof AnsekaiError && error.code === "connection_lost" ? new AnsekaiError("network_error") : error;
+    }
   }
 
   private say(type: string, data?: unknown): Promise<unknown> {
@@ -766,6 +771,7 @@ export class Room<Message = unknown> {
 export class Rooms {
   private readonly http: HttpOptions;
   private readonly auth: Auth;
+  private waits = 0; // A player has one place in line, the newest wait owns it
 
   constructor(http: HttpOptions, auth: Auth) {
     this.http = http;
@@ -779,23 +785,48 @@ export class Rooms {
 
   // Wait in line for a room of a template, it comes back when matching opened one, join it then
   async match(template: string, options: MatchOptions = {}): Promise<RoomInfo> {
-    const region = options.region ?? (await this.nearestRegion());
-    const before = (await this.state()).room?.id ?? null;
+    const wait = ++this.waits;
+    const { signal } = options;
+    let asked = false; // From the first time it asked for a place the player may be in line
 
-    await this.call("/api/rooms/match", { template, ...(region ? { region } : {}) });
+    // A question is left as it is when the game stops the wait, only the call that takes the place in line is waited for
+    let aborted = () => {};
+    const stop = new Promise<never>((_, reject) => {
+      aborted = () => reject(new AnsekaiError("aborted"));
+    });
+    const unless = <Value>(work: Promise<Value>) => Promise.race([work, stop]);
+
+    stop.catch(() => {});
+    signal?.addEventListener("abort", aborted, { once: true });
+
+    if (signal?.aborted) {
+      aborted();
+    }
 
     try {
-      for (;;) {
-        await new Promise<void>((resolve, reject) => {
-          const timer = setTimeout(resolve, matchPollMs);
+      const region = options.region ?? (await unless(this.nearestRegion()));
+      const before = (await unless(this.state())).room?.id ?? null;
+      const line = async () => {
+        asked = true;
 
-          options.signal?.addEventListener("abort", () => {
-            clearTimeout(timer);
-            reject(new AnsekaiError("aborted"));
-          }, { once: true });
+        // Without an answer the player may be in line, the questions below tell and take the line again when not
+        await this.call("/api/rooms/match", { template, ...(region ? { region } : {}) }).catch((error: unknown) => {
+          if (!(error instanceof AnsekaiError) || !error.unsure) {
+            throw error;
+          }
         });
 
-        const state = await this.state();
+        if (signal?.aborted) {
+          throw new AnsekaiError("aborted");
+        }
+      };
+
+      await line();
+
+      for (;;) {
+        await unless(new Promise((resolve) => setTimeout(resolve, matchPollMs)));
+
+        const state = await unless(this.state());
 
         if (state.room && state.room.id !== before) {
           return state.room;
@@ -803,12 +834,18 @@ export class Rooms {
 
         // A line that forgot the player, after a restart of the server or a long wait, takes it again
         if (!state.waiting) {
-          await this.call("/api/rooms/match", { template, ...(region ? { region } : {}) });
+          await line();
         }
       }
     } catch (error) {
-      await this.cancel().catch(() => {});
+      // A newer wait has the place in line now
+      if (asked && wait === this.waits) {
+        await this.cancel().catch(() => {});
+      }
+
       throw error;
+    } finally {
+      signal?.removeEventListener("abort", aborted);
     }
   }
 
@@ -840,7 +877,7 @@ export class Rooms {
       return regions[0]?.name ?? fallback;
     }
 
-    const timed = await Promise.all(regions.map(async (region) => ({ name: region.name, ping: await this.pingOf(region.probe) })));
+    const timed = await Promise.all(regions.slice(0, maxRegions).map(async (region) => ({ name: region.name, ping: await this.pingOf(region.probe) })));
     const best = timed.filter((item): item is { name: string; ping: number } => item.ping !== null).sort((first, second) => first.ping - second.ping)[0];
 
     return best?.name ?? fallback;
@@ -916,9 +953,11 @@ export class Rooms {
       }
 
       try {
+        const player = await this.auth.token();
         const room = await this.current();
 
-        if (room && room.id !== last && !stopped) {
+        // A room of someone who signed out meanwhile is no room of the player here now
+        if (room && room.id !== last && !stopped && player === (await this.auth.token())) {
           last = room.id;
           tell([listener], room);
         }
@@ -943,7 +982,7 @@ export class Rooms {
   }
 
   private async call(path: string, body: Record<string, unknown>): Promise<unknown> {
-    return request<unknown>(this.http, path, { method: "POST", token: await this.playerToken(), body });
+    return request<unknown>(this.http, path, { method: "POST", name: path.slice(5).replace("/", "."), token: await this.playerToken(), body });
   }
 
   // An empty probe is the home of the game, a region without one or with an address that doesn't count can't be measured
@@ -956,15 +995,16 @@ export class Rooms {
   // The best of a few after one that opens the connection
   private async ping(server: string): Promise<number | null> {
     const address = `${server}/api/network/ping`;
+    const options = () => ({ cache: "no-store" as const, signal: AbortSignal.timeout(Math.min(this.http.timeoutMs, pingWaitMs)) });
 
     try {
-      await this.http.fetch(address, { cache: "no-store" });
+      await this.http.fetch(address, options());
 
       let best = Number.POSITIVE_INFINITY;
 
       for (let round = 0; round < pingRounds; round++) {
         const start = performance.now();
-        const response = await this.http.fetch(address, { cache: "no-store" });
+        const response = await this.http.fetch(address, options());
 
         if (!response.ok) {
           return null;

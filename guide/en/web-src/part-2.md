@@ -88,9 +88,18 @@ Options of a file move: `signal` (an `AbortSignal` to cancel) and `onProgress(do
 
 #### `type Transport`
 The contract of a road. `protocol` (read-only), `send(call)` returning a promise of an `Answer`, `close()`. Optional parts: `file()` (WebSocket and WebTransport only: each file on a road of its own), `listen(events)` (only a connection that can hear changes), `sendBytes(data)` (only TCP and UDP, for rooms in the binary format).
+`retire()` closes it once the calls on it have their answers, `stale()` says that the server may have forgotten it.
 
 #### `toAnswer(text)`
 Turns the JSON text a live connection received into an `Answer`. The text has `status`, `body` and optional `protocol`, `browser`, `lane`, `files`. If `status >= 400` it throws an `AnsekaiError` built from `body.error` (default `"server_error"`), the status and `body.retryAfter` (default 0), and copies `protocol`, `browser` and `lane` onto the error so `Connection` can still follow the hint. Otherwise it returns the answer with only the hints that exist. Callers: `SocketTransport.take`, `ModuleTransport.take`, and `link.ts`. It throws if the text is not valid JSON.
+
+#### `class PendingCalls`
+The calls that wait for their answers on a connection of JSON messages, used by the WebSocket and WebTransport.
+- `send(call, write)`: gives the call an id, writes it and waits. The timeout rejects with `unanswered("timeout")`; when nothing at all was heard since the call left, `silent` runs: the connection is gone without a word.
+- `take(text)`: an answer goes to its call, a change comes back as it is.
+- `fail(unsent = 0)`: the connection ended. `unsent` bytes of it never left, a call among them gives `network_error`, a write that left `connection_lost`.
+- `file()`: a file moves on the connection too, the result says that it ended.
+- `whenDone(left)`: runs `left` once no call waits and no file moves.
 
 #### `type Route` and the `routes` table (constants)
 Maps a method name to an HTTP path and verb. All are `POST` except `auth.me` (`GET`). Methods:
@@ -114,6 +123,7 @@ What a module that needs live changes (realtime) wants to hear: `push(text)`, `l
 
 #### `type Lane` (private)
 State of one lane: `active` (the transport in use), `wanted` (the protocol the server wants), `browser` (what the server said a browser may use for TCP or UDP), `moving` (a promise while a move runs, else null), `listener`.
+`opening` is the connection a live module asked for while it is on its way.
 
 #### `class Connection`
 One per client. Holds `http` (the shared HTTP transport), `open` (the opener), `reachable` (the live roads this client can reach; a browser passes only what it can really open), a map of `lanes`, and a map `fileRoads` (module name to `FileRoad`).
@@ -127,14 +137,16 @@ One per client. Holds `http` (the shared HTTP transport), `open` (the opener), `
 - `fileRoadOf(module)`: the known file road, `undefined` until a call of that module answered.
 - `setFileRoad(module, road)`: stores a file road from a header string; ignores invalid values.
 - `live(module, listener)`: puts a module on a road that can hear changes (used by `realtime.ts`). It sets the listener, waits for a move, returns at once if the active road already has `listen`. Else it builds the road list: from the wish if it is not HTTP, otherwise WebSocket if reachable. If the list is empty it throws `AnsekaiError("live_connection_needed")`. Then it opens the first road that works and replaces the lane. It stays until `release`.
-- `release(module)`: clears the listener and goes back to HTTP (the old live transport is closed).
+- `release(module)`: clears the listener and goes back to HTTP. A connection that is still opening for `live` is closed when it comes.
 - `drop(module)`: used by realtime when a connection stopped answering. Goes back to HTTP and tells the listener `lost()`.
 - `lane(module)` (private): get or create the lane (starts on HTTP).
 - `roads(protocol, browser)` (private): the ordered list of roads to try. If the wished protocol is reachable it is first; if the wish is TCP or UDP and not reachable, it uses the `browser` list from the server; if the wish is `webtransport`, WebSocket is appended as a fallback. Duplicates removed, and only reachable roads stay.
 - `openFirst(roads, module)` (private): tries each road with `open`; the first that opens wins; a failure moves on to the next. If all fail, throws the last error (or `network_error` if the list had nothing reachable).
 - `follow(lane, module, protocol, browser?)` (private): records `wanted` and `browser`. Returns if already on that protocol or a move is running. If the wish is HTTP, goes back to HTTP only when nobody listens (HTTP cannot hear changes, so a live module stays where it is). Otherwise computes `roads`; returns if none, or if already on the best one. Else starts the move: `lane.moving` is the promise of `openFirst`, then `replace`, then `listener.moved()`; any failure is swallowed (the current road keeps working) and `moving` is cleared at the end.
 - `replace(lane, transport)` (private): swaps `lane.active`. If the old one is not the shared HTTP transport, detaches its events and closes it. Then attaches events to the new one: `push` goes to the listener, and `lost` (only if that transport is still active) drops the lane back to HTTP and tells the listener.
-- `close()`: removes all listeners and puts every lane back on HTTP (closing live transports).
+- `close()`: removes all listeners, puts every lane back on HTTP and closes the live transports at once.
+- A `send` never uses a transport that is `stale`, the lane is dropped first. `live` opens one connection at a time (`lane.opening`), a module that let go and came back meanwhile takes the one on its way; one that let go for good gets `aborted`.
+- `replace` retires the old transport instead of closing it: the calls on it may have run already and still get their answers.
 
 #### `pieces(body, size)`
 An async generator that reads a `Blob` a piece at a time (`size` bytes each) so a big file never sits whole in memory. Yields `Uint8Array`. Used by `moveFile` (16 KiB pieces) and `ModuleTransport.file` (64 KiB pieces).
@@ -146,22 +158,16 @@ Returns `null` if `reply.status < 400`, else an `AnsekaiError` built from `body.
 
 Constants at the top: `filePiece` = 16 KiB (the server takes messages up to this size) and `fileAhead` = 1 MiB (bytes allowed to wait in the socket before the next piece is sent).
 
-#### `type Pending` (private)
-One call that waits for its answer: `resolve`, `reject`, `timer` (the timeout).
-
-#### `type Message` (private)
-A text message from the server: `event`, `id`, `reply`.
-
 #### `class SocketTransport` (private, implements `Transport`)
-One open WebSocket for a module. Every call and every change is one JSON text. TLS of the server protects it. Fields: the socket, the `HttpOptions`, `timeoutMs`, a `pending` map by id, `events`, and `nextId` (starts at 1).
+One open WebSocket for a module. Every call and every change is one JSON text. TLS of the server protects it. Fields: the socket, the `HttpOptions`, `calls` (a `PendingCalls`) and `events`.
 
-- `constructor(socket, http)`: listens to `message` (calls `take`) and `close` (calls `failAll`, then `events.lost()`).
+- `constructor(socket, http)`: listens to `message` (calls `take`) and `close` (the waiting calls fail, then `events.lost()`). A connection that kept silent under a call is lost too, the browser may notice that only minutes later.
 - `listen(events)`: sets or clears the events receiver. Called by `Connection.replace`.
-- `send(call)`: rejects with `network_error` if the socket is not open. Otherwise takes a new id, starts a timer that rejects with `timeout` and forgets the id, stores the pending entry and sends `{id, method, params (or {}), token}` as JSON. Resolves with an `Answer`. Note: a call that timed out may still be answered later; the answer is ignored because the id is gone.
+- `send(call)`: rejects with `network_error` if the socket is not open. Otherwise `calls.send`. A call that timed out may still be answered later; the answer is ignored because the id is gone.
 - `file(head, body, move)`: does not use this socket; calls `moveFile` so file bytes never wait in front of other calls.
-- `take(text)` (private): parses the JSON. If it has `event`, it is a server change: pushed to `events`. Otherwise it finds the pending entry by `id`, clears the timer, and resolves with `toAnswer(JSON.stringify(message.reply))`, or rejects with the error `toAnswer` threw. Unknown ids are ignored. A message that can not be read is dropped (`readMessage`).
-- `failAll()` (private): rejects every waiting call with `network_error`, clears timers and the map.
-- `close()`: fails all, closes the socket.
+- `take(text)` (private): `calls.take`, a change goes to `events`. A message that can not be read is dropped (`readMessage`).
+- `retire()`: closes the socket once no call waits.
+- `close()`: fails the waiting calls, closes the socket. `bufferedAmount` says which bytes never left.
 
 #### `openSocket(http, module)`
 Opens a WebSocket to `<url with http replaced by ws>/api/socket?key=<gameKey>&module=<module>`. A browser cannot add headers to a WebSocket, so the game key goes in the address. Returns a promise of a `SocketTransport`. It rejects with `timeout` (and closes the socket) after `http.timeoutMs`, or with `network_error` on an `error` event. Called by `client.ts` as the opener of the `websocket` road.
@@ -176,6 +182,7 @@ Moves one file on a WebSocket of its own at `<ws url>/api/socket/file`. Protocol
 - Download: each binary message adds to `received` and calls `onProgress(got, length)`.
 - A `close` before everything arrived gives `network_error`; an `error` event also gives `network_error`.
 Called by `SocketTransport.file` and by `files.ts` directly (as a fallback). It does not use the lane or token machinery; the token is inside `head`.
+- `broke()` tells two ends of an upload apart: once every byte left the socket the server may have the file (`connection_lost`, `unsure`), before that it has none (`network_error`).
 
 ### `Ansekai/SDKs/web/src/webtransport.ts` — WebTransport for rooms, modules and files
 
@@ -226,9 +233,6 @@ The returned pipe: `say` rejects at once with `room_not_found` when closed, else
 #### `textEncoder`, `textDecoder`, `infos` (module constants)
 Shared UTF-8 encoder/decoder, and a cache map `infos` from server URL to the promise of its `WebTransportInfo`.
 
-#### `type Pending` (private)
-Same shape as the one in `websocket.ts`.
-
 #### `class ModuleTransport` (private, implements `Transport`)
 The module road over WebTransport: the same JSON calls and changes as the WebSocket, on one stream, each message framed `varint length + UTF-8 JSON`. Constructor takes the session, the stream writer, the readable stream and the timeout; it starts `readPackets` (each packet decoded to text and passed to `take`) and calls `lost` (set `open=false`, fail all, close the session, tell events) when the stream or the session ends.
 - `listen(events)`: same as the WebSocket one.
@@ -237,6 +241,7 @@ The module road over WebTransport: the same JSON calls and changes as the WebSoc
 - `take(text)` (private): same as `SocketTransport.take`.
 - `failAll()` (private): same.
 - `close()`: `open=false`, fail all, close the session.
+- The calls wait in a `PendingCalls` like on the WebSocket. Whatever ends the session, also a write that fails, tells its owner `lost`. `retire()` waits for calls and files, and an upload whose last byte left ends `unsure`.
 
 #### `infoOf(http)` (private)
 Asks the server once per URL where WebTransport lives: `GET /api/link/webtransport`, takes `.webtransport`, and turns any failure into `null`. The promise is cached in `infos` (so a failed answer is also cached until the page reloads).
@@ -308,7 +313,7 @@ Callers: `webtransport.ts` (the reply of a room call) and `rooms.ts`.
 - A move of a lane is asynchronous. While `lane.moving` is set, `send` waits, and `follow` does nothing new. Do not add code that sends on `lane.active` without awaiting `lane.moving` first.
 - `follow` deliberately swallows failed moves. If a WebSocket cannot open, the module silently stays on its old road. Look at `protocolOf` versus `preferredProtocolOf` to see the gap.
 - A live module (one with a listener) never goes back to HTTP because the server says HTTP; only `release` or `drop` does that.
-- `replace` closes the old live transport but never the shared HTTP transport. Keep that check, or closing would break every lane.
+- `replace` retires the old live transport but never touches the shared HTTP transport. Keep that check, or closing would break every lane.
 - After a move the server does not know the listens on the new connection. The `moved()` callback must make the module listen again.
 - Errors with `status === 0` are network errors made by the SDK, and their hints are not followed. Errors with a real status come from the server and are followed.
 - The `wrong_connection` retry happens only once (`again`), to avoid loops.

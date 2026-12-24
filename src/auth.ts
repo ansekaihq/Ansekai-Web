@@ -25,6 +25,8 @@ export class Auth {
   private readonly storageKey: string;
   private readonly listeners = new Set<AuthListener>();
   private session: Session | null = null;
+  private turns = 0; // Sign ins and sign outs in the order the game asked for them
+  private turn = 0; // The one the session comes from
   private restoring: Promise<void> | null = null;
 
   constructor(connection: Connection, gameKey: string, storage: SessionStorage) {
@@ -34,39 +36,42 @@ export class Auth {
   }
 
   // Create a player and sign them in
-  async register(email: string, password: string): Promise<Player> {
-    return this.start((await this.connection.send({ method: "auth.register", params: { email, password } })) as SignedIn);
+  register(email: string, password: string): Promise<Player> {
+    return this.start("auth.register", { email, password });
   }
 
   // Sign a player in
-  async login(email: string, password: string): Promise<Player> {
-    return this.start((await this.connection.send({ method: "auth.login", params: { email, password } })) as SignedIn);
+  login(email: string, password: string): Promise<Player> {
+    return this.start("auth.login", { email, password });
   }
 
   // Start without an account, the game must have guests on, the session stays on this device like any other
-  async guest(): Promise<Player> {
-    return this.start((await this.connection.send({ method: "auth.guest", params: {} })) as SignedIn);
+  guest(): Promise<Player> {
+    return this.start("auth.guest", {});
   }
 
   // Sign in with the ID token that Google gave the game, like the credential of Google Identity Services
   // A new Google account becomes a player, a player who registered its email gets it
-  async google(idToken: string): Promise<Player> {
-    return this.start((await this.connection.send({ method: "auth.google", params: { idToken } })) as SignedIn);
+  google(idToken: string): Promise<Player> {
+    return this.start("auth.google", { idToken });
   }
 
   // Give the guest of this device an email and a password, it keeps its id and everything it saved
-  async upgrade(email: string, password: string): Promise<Player> {
-    return this.keep((await this.call("auth.upgrade", { email, password })) as { player: Player });
+  upgrade(email: string, password: string): Promise<Player> {
+    return this.keep({ email, password });
   }
 
   // Give the guest of this device a Google account, it keeps its id and everything it saved
-  async upgradeGoogle(idToken: string): Promise<Player> {
-    return this.keep((await this.call("auth.upgrade", { idToken })) as { player: Player });
+  upgradeGoogle(idToken: string): Promise<Player> {
+    return this.keep({ idToken });
   }
 
-  // The player changed and the session goes on
-  private async keep(answer: { player: Player }): Promise<Player> {
-    if (this.session) {
+  // The player changed and the session goes on, unless the game signed someone else in meanwhile
+  private async keep(params: Record<string, unknown>): Promise<Player> {
+    const token = await this.token();
+    const answer = (await this.call("auth.upgrade", params)) as { player: Player };
+
+    if (this.session && this.session.token === token) {
       this.session = { ...this.session, player: answer.player };
 
       await this.storage.set(this.storageKey, JSON.stringify(this.session));
@@ -78,13 +83,21 @@ export class Auth {
 
   // Sign out, the player is gone from this device even if the server can't be reached
   async logout(): Promise<void> {
+    const turn = ++this.turns;
+
     await this.restore();
 
     const token = this.session?.token;
 
-    await this.finish();
+    // A sign in the game asked for later stands already
+    if (turn < this.turn) {
+      return;
+    }
+
+    this.turn = turn;
 
     if (token) {
+      await this.finish(token);
       await this.connection.send({ method: "auth.logout", token });
     }
   }
@@ -93,17 +106,19 @@ export class Auth {
   async me(): Promise<Player | null> {
     await this.restore();
 
-    if (!this.session) {
+    const token = this.session?.token;
+
+    if (!token) {
       return null;
     }
 
     try {
-      const answer = (await this.connection.send({ method: "auth.me", token: this.session.token })) as { player: Player };
+      const answer = (await this.connection.send({ method: "auth.me", token })) as { player: Player };
 
       return answer.player;
     } catch (error) {
       if (error instanceof AnsekaiError && (error.code === "not_signed_in" || error.code === "token_expired")) {
-        await this.finish();
+        await this.finish(token);
 
         if (error.code === "not_signed_in") {
           return null;
@@ -143,7 +158,7 @@ export class Auth {
       return await this.connection.send({ method, params, token: token ?? undefined, ...road });
     } catch (error) {
       if (error instanceof AnsekaiError && (error.code === "not_signed_in" || error.code === "token_expired")) {
-        await this.finish();
+        await this.finish(token);
       }
 
       throw error;
@@ -165,9 +180,18 @@ export class Auth {
     };
   }
 
-  private async start(session: Session): Promise<Player> {
+  private async start(method: string, params: Record<string, unknown>): Promise<Player> {
+    const turn = ++this.turns;
+    const session = (await this.connection.send({ method, params })) as SignedIn;
+
     await this.restore();
 
+    // The game signed someone else in or out since it asked, the answer comes too late to change who is here
+    if (turn < this.turn) {
+      throw new AnsekaiError("aborted");
+    }
+
+    this.turn = turn;
     this.session = { token: session.token, player: session.player, expiresAt: session.expiresAt };
 
     await this.storage.set(this.storageKey, JSON.stringify(this.session));
@@ -176,7 +200,12 @@ export class Auth {
     return session.player;
   }
 
-  private async finish(): Promise<void> {
+  // The session with this token is over, an error that comes late says nothing about the one after it
+  private async finish(token: string | null): Promise<void> {
+    if (!this.session || this.session.token !== token) {
+      return;
+    }
+
     this.session = null;
 
     await this.storage.remove(this.storageKey);

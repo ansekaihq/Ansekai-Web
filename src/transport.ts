@@ -1,4 +1,4 @@
-import { AnsekaiError } from "./errors.js";
+import { AnsekaiError, unanswered } from "./errors.js";
 import { browserModes, request, type HttpOptions } from "./http.js";
 
 export type Protocol = "http" | "websocket" | "webtransport" | "tcp" | "udp";
@@ -49,6 +49,8 @@ export type Transport = {
   readonly protocol: Protocol;
   send(call: Call): Promise<Answer>;
   close(): void;
+  retire?(): void; // Another connection took over: it closes once the calls on it have their answers
+  stale?(): boolean; // The server may have forgotten it, new calls go another way
   file?(head: FileHead, body: Blob | null, move: FileMove): Promise<FileReply>; // WebSocket and WebTransport, every file on a road of its own
   listen?(events: LiveEvents | null): void; // Only a connection that can hear changes has this
   sendBytes?(data: Uint8Array): Promise<Uint8Array>; // Only TCP and UDP, for rooms that talk in the binary format
@@ -79,6 +81,120 @@ export function toAnswer(text: string): Answer {
   }
 
   return { body: answer.body, ...(answer.protocol ? { protocol: answer.protocol } : {}), ...(browser ? { browser } : {}), ...(answer.lane ? { lane: answer.lane } : {}), ...(files ? { files } : {}) };
+}
+
+type Pending = {
+  method: string;
+  end: number;
+  resolve: (answer: Answer) => void;
+  reject: (error: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+};
+
+// The calls that wait for their answers on a connection of JSON messages, each has an id and the answer names it
+export class PendingCalls {
+  private readonly waiting = new Map<number, Pending>();
+  private readonly timeoutMs: number;
+  private readonly silent: () => void;
+  private nextId = 1;
+  private sent = 0; // Bytes given to the connection so far
+  private heardAt = 0;
+  private left: (() => void) | null = null;
+  private files = 0;
+
+  // silent runs when nothing at all was heard while a call waited its whole time, the connection is gone without a word then
+  constructor(timeoutMs: number, silent: () => void) {
+    this.timeoutMs = timeoutMs;
+    this.silent = silent;
+  }
+
+  send(call: Call, write: (text: string) => void): Promise<Answer> {
+    const id = this.nextId++;
+    const text = JSON.stringify({ id, method: call.method, params: call.params ?? {}, token: call.token });
+    const began = performance.now();
+
+    this.sent += new TextEncoder().encode(text).length;
+
+    const end = this.sent;
+
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.settle(id)?.reject(unanswered("timeout", call.method));
+
+        if (this.heardAt <= began) {
+          this.silent();
+        }
+      }, this.timeoutMs);
+
+      this.waiting.set(id, { method: call.method, end, resolve, reject, timer });
+      write(text);
+    });
+  }
+
+  // A message of the server: an answer goes to its call, a change comes back as it is
+  take(text: string): string | null {
+    const message = JSON.parse(text) as { event?: string; id?: number; reply?: unknown };
+
+    this.heardAt = performance.now();
+
+    if (message.event) {
+      return text;
+    }
+
+    const entry = this.settle(message.id ?? 0);
+
+    try {
+      entry?.resolve(toAnswer(JSON.stringify(message.reply)));
+    } catch (error) {
+      entry?.reject(error as Error);
+    }
+
+    return null;
+  }
+
+  // The connection ended, unsent bytes of it never left
+  fail(unsent = 0) {
+    for (const id of [...this.waiting.keys()]) {
+      const entry = this.settle(id);
+
+      entry?.reject(unanswered("network_error", entry.method, entry.end <= this.sent - unsent));
+    }
+  }
+
+  // A file moves on the connection too, the result says that it ended
+  file(): () => void {
+    this.files++;
+
+    return () => {
+      this.files--;
+      this.done();
+    };
+  }
+
+  // Run it once no call waits and no file moves anymore
+  whenDone(left: () => void) {
+    this.left = left;
+    this.done();
+  }
+
+  private settle(id: number): Pending | undefined {
+    const entry = this.waiting.get(id);
+
+    if (entry) {
+      clearTimeout(entry.timer);
+      this.waiting.delete(id);
+      queueMicrotask(() => this.done());
+    }
+
+    return entry;
+  }
+
+  private done() {
+    if (this.waiting.size === 0 && this.files === 0) {
+      this.left?.();
+      this.left = null;
+    }
+  }
 }
 
 // Bytes of one message of a server at most, a length above it comes from a stream that is broken
@@ -136,7 +252,7 @@ export function httpTransport(options: HttpOptions): Transport {
         const body = await request<unknown>(
           options,
           route.path,
-          { method: route.verb, token: call.token, body: route.verb === "POST" ? (call.params ?? {}) : undefined },
+          { method: route.verb, name: call.method, token: call.token, body: route.verb === "POST" ? (call.params ?? {}) : undefined },
           (value, modes) => {
             protocol = value;
             browser = modes;
@@ -183,6 +299,7 @@ type Lane = {
   wanted: Protocol;
   browser: LiveProtocol[] | undefined; // What the server said a browser takes for its TCP or UDP
   moving: Promise<void> | null;
+  opening: Promise<Transport> | null; // The connection a live module asked for
   listener: LiveListener | null;
 };
 
@@ -217,6 +334,10 @@ export class Connection {
     const lane = this.lane(key);
 
     await lane.moving;
+
+    if (lane.active.stale?.()) {
+      this.drop(key);
+    }
 
     const used = lane.active.protocol;
 
@@ -290,7 +411,7 @@ export class Connection {
 
     await lane.moving;
 
-    if (lane.active.listen) {
+    if (lane.active.listen && !lane.active.stale?.()) {
       return;
     }
 
@@ -301,7 +422,22 @@ export class Connection {
       throw new AnsekaiError("live_connection_needed");
     }
 
-    this.replace(lane, await this.openFirst(wanted, module));
+    // One at a time, a module that let go and came back meanwhile takes the one that is on its way
+    lane.opening ??= this.openFirst(wanted, module).finally(() => {
+      lane.opening = null;
+    });
+
+    const opened = await lane.opening;
+
+    if (lane.listener !== listener) {
+      if (lane.active !== opened) {
+        opened.close();
+      }
+
+      throw new AnsekaiError("aborted");
+    }
+
+    this.replace(lane, opened);
   }
 
   // Leave the connection that hears changes
@@ -325,7 +461,7 @@ export class Connection {
     let lane = this.lanes.get(module);
 
     if (!lane) {
-      lane = { active: this.http, wanted: "http", browser: undefined, moving: null, listener: null };
+      lane = { active: this.http, wanted: "http", browser: undefined, moving: null, opening: null, listener: null };
       this.lanes.set(module, lane);
     }
 
@@ -407,9 +543,15 @@ export class Connection {
       return;
     }
 
+    // The calls on the old one still get their answers, they may have run already
     if (old !== this.http) {
       old.listen?.(null);
-      old.close();
+
+      if (old.retire) {
+        old.retire();
+      } else {
+        old.close();
+      }
     }
 
     transport.listen?.({
@@ -425,8 +567,11 @@ export class Connection {
 
   close() {
     for (const lane of this.lanes.values()) {
+      const old = lane.active;
+
       lane.listener = null;
       this.replace(lane, this.http);
+      old.close();
     }
   }
 }

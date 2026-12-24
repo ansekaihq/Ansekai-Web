@@ -78,14 +78,15 @@ Google Identity Services token'ıyla `auth.google` gönderir. Yeni bir Google he
 #### `Auth.upgradeGoogle(idToken)`
 Aynısı, ama Google token'ıyla.
 
-#### `Auth.keep(answer)` (özel)
-Geçerli oturumdaki oyuncuyu değiştirir, depolamaya yazar, dinleyicilere duyurur. Oturum yoksa yalnızca oyuncuyu döndürür.
+#### `Auth.keep(params)` (özel)
+Misafiri yükseltir: `call` üzerinden `auth.upgrade` çağırır, sonra yeni oyuncuyu bunu isteyen oturuma koyar ve kaydeder. Oyun bu arada başkasını içeri aldıysa o oturum olduğu gibi kalır. Cevaptaki oyuncuyu döndürür. `upgrade` ve `upgradeGoogle` kullanır.
 
 #### `Auth.logout()`
-Restore'u bekler, token'ı hatırlar, `finish` çalıştırır (önce yerelde unutur) ve ardından sunucuya `auth.logout` der. Sunucuya ulaşılamasa bile oyuncu yerelde gitmiştir (ancak bu durumda gönderme, yerel temizlikten sonra hata fırlatır).
+Çıkış yapar: oyuncu bu cihazdan hemen gider, sonra `auth.logout` sunucuya söyler. Bir giriş gibi sıra alır, böylece oyunun ondan önce istediği bir girişin cevabı kimseyi içeri almaz. Oturum yoksa çağrı gitmez.
 
 #### `Auth.me()`
 `auth.me` sorar ve oyuncuyu ya da null döndürür. `not_signed_in` veya `token_expired` durumunda `finish` çağırır; `not_signed_in` null döndürür, `token_expired` bir kez yeniden fırlatılır. Diğer hatalar yeniden fırlatılır.
+`not_signed_in` ya da `token_expired` ile yalnızca sorduğu oturum biter, bu arada gelen bir oturum kalır.
 
 #### `Auth.currentPlayer` (getter)
 Sunucuya sormadan oyuncu. Kayıtlı oturum okunana kadar null'dır (önce `token()`/`onChange` çağırın).
@@ -98,15 +99,16 @@ Bir `Date` veya null.
 
 #### `Auth.call(method, params, needsPlayer = true, road = {})`
 Diğer modüller için kapı. Token'ı alır; token yoksa ve `needsPlayer` ise `not_signed_in` fırlatır. Sonra `connection.send({method, params, token, ...road})` yapar. `road`, `Plugins` tarafından kullanılan `lane`/`onLane`'dir. Sunucu `not_signed_in` veya `token_expired` cevabı verirse `finish` çalışır ve oturum her yerde gider, sonra hata yeniden fırlatılır. Çağıranlar: tüm modüller. Modüller, misafirsiz bir istemcinin yapabileceği çağrılar için `needsPlayer=false` geçer (realtime okumaları, storage info/url, plugins).
+Bir oturumu bitiren hata, çağrının token'ını taşıdığı oturumu bitirir. Geç gelir ve daha yeni bir oturum varsa o kalır.
 
 #### `Auth.onChange(listener)`
 Dinleyiciyi ekler ve `restore`'dan sonra onu geçerli oyuncuyla bir kez çağırır. Onu kaldıran bir fonksiyon döndürür. `Realtime` tarafından kullanılır (oturum açma/kapamada abonelikleri yenilemek için).
 
-#### `Auth.start(session)` (özel)
-Restore'u bekler (eski kayıtlı bir oturum yeni olanın üzerine sonradan yazmasın diye), oturumu ayarlar, JSON'u depolamaya kaydeder, duyurur.
+#### `Auth.start(method, params)` (özel)
+Bir giriş (`register`, `login`, `guest`, `google`) gönderir ve cevabını oturum olarak tutar. Her giriş ve çıkış bir sıra alır (`turns`), oturum geldiği sırayı hatırlar (`turn`): sırası ondan eski olan bir cevap geç kalmıştır ve `aborted` fırlatır. Önce `restore`'u bekler, böylece eski kayıtlı bir oturum yenisinin üstüne yazamaz. Kaydeder, duyurur, oyuncuyu döndürür.
 
-#### `Auth.finish()` (özel)
-Oturumu temizler, depolama anahtarını siler, duyurur.
+#### `Auth.finish(token)` (özel)
+Bu token'lı oturumu bitirir: alanı temizler, kayıtlıyı siler, duyurur. Buradaki oturumun token'ı başkaysa hiçbir şey olmaz.
 
 #### `Auth.announce()` (özel)
 Her dinleyiciyi `currentPlayer` ile, `tell` üzerinden çağırır.
@@ -255,6 +257,12 @@ Hata kodundan insan cümlesine bir harita (örneğin `invalid_key`, `email_taken
 
 #### `AnsekaiError` (sınıf, `Error`'ı genişletir)
 Alanlar: `code` (programlar için), `status` (HTTP durumu, yoksa 0), `retryAfter` (saniye, yoksa 0) ve isteğe bağlı `protocol`, `browser`, `lane` (sunucunun reddedilen bir çağrıya ekleyebileceği ipuçları: modülün istediği bağlantı, bir tarayıcının TCP/UDP yerine ne kullandığı, kendine ait bir yol). `name` `"AnsekaiError"`'dır. `message` insanlar içindir. Her modül tarafından fırlatılır; `error.code`'a bakın.
+`unsure`, cevap gelmediğinde ve sunucu çağrıyı çalıştırmış olabilecekken true'dur: `connection_lost` ile, `timeout` ile ve gidip gitmediğini söylemeyen bir tarayıcıda HTTP üzerindeki bir yazmanın `network_error`'ı ile. Bir okuma asla belirsiz değildir.
+
+#### `goesTwice(method)`, `unanswered(code, method, left = true)`
+`goesTwice`, bir metodun hiçbir şeyi ya da ikinci seferde başka bir şeyi değiştirip değiştirmediğini söyler, `data.get` gibi. Kendiliğinden yalnızca bunlar yeniden gönderilir. Yalnızca okuyan yeni bir metot listesine yazılır, yazan asla.
+
+`unanswered`, cevapsız bir çağrının hatasını yapar: giden bir yazma `unsure` ile `connection_lost` (ya da `timeout`) verir, bir okuma ve hiç gitmemiş bir çağrı düz kodu verir.
 
 ### `src/files.ts` — `Storage` modülü (bulut dosyaları)
 
@@ -310,9 +318,11 @@ Ağ yok: public bir dosya için `/api/storage/file?id=...&key=<gameKey>` bağlan
 
 #### `Storage.overRoad(head, body, signal)` (özel)
 `connection.transportOf("storage")` ve `fileRoadOf("storage")`'ı sorar. Bir deneme listesi kurar: şeridin kendi `file` fonksiyonu WebTransport ise o; değilse (izin veriliyorsa) `session()` ile ayrı bir WebTransport oturumu; sonra WebSocket `moveFile`. `aborted` olmayan ve durumu 0 olan her başarısızlık bir sonraki denemeye geçer; sunucu cevabı (durum 0 değil) veya iptal fırlatılır. Hata durumlu bir cevap `fileError` ile hataya dönüşür. HTTP'nin üstlenmesi gerekiyorsa null döndürür.
+`unsure` biten bir yükleme bütünüyle gitmiştir ve dosya olmuş olabilir: ikinci bir dosya yapacak bir sonraki yolu denemek yerine hatası fırlatılır.
 
 #### `Storage.session()` (özel)
 `openModules(http, "storage")` ile yalnızca dosyalar için bir WebTransport oturumu açar (bir kez). Kaybolan oturum önbelleği temizler, böylece bir sonraki sefer yeniden açılır. Bir başarısızlık `noWebTransport = true` ayarlar; bundan sonra dosyalar WebSocket kullanır.
+Biten bir oturum yalnızca kendini unutturur, sonra açılanı asla.
 
 #### `Storage.close()`
 O oturumu kapatır.
@@ -325,6 +335,7 @@ Başlıkları kurar, içerik tipini seçer (verilmişse o, yoksa dizgeler için 
 
 #### `Storage.fetch(path, init, retried)` (özel)
 `locate`, fetch. Başarısızlık `aborted` (AbortError) veya `network_error` olur. `X-Ansekai-Files` (`setFileRoad`) ve `X-Ansekai-Protocol`/`X-Ansekai-Browser` (`hint`) başlıklarını okur. 421'de `moveHome` öyle derse bir kez yeniden dener; gövde bir akışsa (stream) denemez (iki kez gönderilemez). Başarısız cevap `AnsekaiError` olur.
+Başarısız bir fetch, `fetchFailed` ile hataya dönüşür.
 
 ### `src/http.ts` — HTTP altyapısı, home araması ve yeniden denemeler
 
@@ -358,14 +369,19 @@ Notu okur ve yazar. Başka bir origin'in notu ya da sayılmayan bir adres taşı
 #### `wait(ms)` (özel)
 Bir zamanlayıcıdan sonra çözülen bir promise.
 
+#### `fetchFailed(error, repeatable)`
+Bir fetch'in neden başarısız olduğu: `timeout`, `network_error` ya da Node açık bir bağlantının koptuğunu söylediğinde `connection_lost`. Bir okumada ve Node hiç bağlantı açılmadığını söylediğinde (`neverOpened`) `unsure` false kalır. Tarayıcı neden söylemez, orada bir yazma belirsizdir.
+
 #### `RequestOptions` (özel tip)
 `{ method: "GET"|"POST", token?, body? }`.
+`name`, taşıdığı modül metodudur, `data.set` gibi; böylece `goesTwice` neyin yeniden gidebileceğini söyler.
 
 #### `browserModes(value)`
 Bir listeden yalnızca `"webtransport"` ve `"websocket"` değerlerini tutar; dizi değilse ya da hiçbir şey kalmazsa undefined. `files.ts` ve `request` tarafından kullanılır.
 
 #### `request(options, path, call, onProtocol?, onLane?, onFiles?, retried = false, busyTries = 0)`
 HTTP için tek kapı. Adımlar: `locate`; `X-Ansekai-Key` başlıkları, gövde varsa JSON içerik tipi, bearer token; zaman aşımlı fetch. Fetch hata fırlatırsa: henüz yeniden denenmediyse ve `askAgain` başka bir home bulduysa orada bir kez yeniden dener; değilse `timeout` veya `network_error`. Başlıkları okur: `X-Ansekai-Protocol` (websocket/webtransport/tcp/udp'den biriyse `X-Ansekai-Browser` ile `onProtocol` çağırır), `X-Ansekai-Lane`, `X-Ansekai-Files`. JSON gövdeyi ayrıştırır (başarısızlıkta null). 421: `moveHome` gidilecek başka bir sunucu olduğunu söylerse bir kez yeniden dener. `busy` hatalı 503: `retryAfter` (veya 1 saniye) çarpı rastgele 0.5 ile 1.5 kadar bekler, sonra en fazla 3 kez yeniden dener (rastgele dağılım, bir kalabalığın hepsinin birden dönmesini engeller). `retryAfter`, `body.retryAfter`'dır, yoksa sayı olarak `Retry-After` başlığı, yoksa 0. Başarısız cevap: `AnsekaiError(body.error ?? "server_error", status, retryAfter)` fırlatır. Aksi halde gövdeyi döndürür. Çağıranlar: `httpTransport` (bölüm 2), `Rooms.call`, `link.ts openSession`.
+Home cevap vermediğinde origin'e oyunun şimdi nerede yaşadığı her durumda sorulur, böylece bir sonraki çağrı doğru yere gider. Bu çağrı oraya yalnızca `unsure` değilse gider.
 
 ### `src/index.ts` — herkese açık dışa aktarımlar
 
@@ -414,6 +430,7 @@ Başlık: 1. bayt (sürüm), 16 bayt oturum id'si, 8 bayt sayaç (her pakette ar
 
 #### `LinkTransport` (soyut sınıf, `Transport`'u uygular)
 TCP ve UDP'nin ortak kısmı. `pending` (çağrı id'sine göre harita), `events` ve 1'den başlayan bir sayaç `nextId` vardır.
+Ne zaman kullanıldığını ve sunucunun en son ne zaman duyulduğunu, bittiğinde `closed`'u ve hiçbir çağrı beklemediğinde ne yapılacağını (`left`) hatırlar.
 
 #### `LinkTransport.constructor(session, timeoutMs)`
 `Sealer`'ı kurar ve çağrı başına zaman aşımını (istemcinin HTTP `timeoutMs`'i) tutar.
@@ -435,6 +452,7 @@ JSON `{method, params, token}` bir istek olarak gider; `Answer`'ın bir promise'
 
 #### `LinkTransport.request(data, entry)` (özel)
 Zaman aşımlı (`AnsekaiError("timeout")`) bekleyen kaydı oluşturur; UDP için, çağrı sonuçlanana kadar her 250 ms'de aynı çağrıyı yeniden mühürleyip yazan bir yeniden gönderme aralığı kurar (her yeniden gönderimin yeni bir sayaçla yeniden mühürlediğine dikkat), sonra mühürlü paketi yazar.
+Biten bir bağlantı çağrıyı hemen `network_error` ile reddeder, çağrı hiç gitmemiştir. Bir çağrı bütün süresini beklediğinde ve o zamandan beri hiçbir şey duyulmadığında bağlantı gitmiştir (bir yönlendirici ya da sunucu onu unutmuştur): sahibi `lost` duyar ve diğer çağrılar bitince kapanır.
 
 #### `LinkTransport.take(packet)`
 Paketi açar; okunamayan paket atılır (`readMessage`). Bir push (tür 3): ilk baytı 0x80 veya daha büyük olan yük, `pushBytes`'a giden ikili oda verisidir, aksi halde `push`'a giden metindir. Bir cevap (tür 2) bekleyen kaydı bulur; bilinmeyen id yok sayılır (bir yeniden gönderme iki kez cevaplanabilir). Baytlarla (`raw`) veya `toAnswer(text)` ile sonuçlanır.
@@ -443,7 +461,10 @@ Paketi açar; okunamayan paket atılır (`readMessage`). Bir push (tür 3): ilk 
 Zamanlayıcıları temizler, kaydı siler, finish'i çalıştırır; zaten sonuçlanmışsa bir şey yapmaz.
 
 #### `LinkTransport.close()`
-Bekleyen her çağrıyı `network_error` ile reddeder ve soketi kapatır.
+Bağlantıyı bitirir: bekleyen her çağrı reddedilir (`ended`: yazma `connection_lost`, okuma `network_error` ile) ve soket kapatılır.
+
+#### `LinkTransport.stale()`, `LinkTransport.retire()`, `LinkTransport.ended()`
+`stale`, bitmiş ya da 4 dakikadan uzun sessiz kalmış bir bağlantı için true'dur, sunucu birini beş dakikada unutur. `Connection` ona çağrı vermez. `retire`, hiçbir çağrı beklemediğinde kapatır. `ended` bekleyenleri reddeder, TCP soketi kendiliğinden kapandığında çağırır.
 
 #### `UdpTransport` (sınıf)
 Kurucu `(session, host, timeoutMs)`. Bağlı bir UDP soketi oluşturur (host'ta iki nokta varsa udp6), mesajları dinler, hataları yok sayar, soketi `unref` eder; böylece Node'u canlı tutmaz. `write` gönderir ve hataları yutar (soket bağlanırken ilk paketi yeniden gönderme karşılar). `shut` kapatır.
@@ -485,6 +506,7 @@ Erişim `public | players | shared | server`'dır. Bir düğümün (node) path, 
 
 #### `Listener`, `Check`, `Page`, `Snapshot`, `Missed` (özel tipler)
 `Page = {entries, next}`; `Snapshot`, `revision`'lı bir sayfadır; `Missed = {revision, reset, changes}`.
+`Watch`, duyduklarıyla birlikte bir dinleyicidir: her yol için en yeni revision ve silinip silinmediği.
 
 #### Sabitler
 `module = "realtime"`, `pingMs` 20000, `udpPingMs` 5000 (kaybolan bir değişikliğin ortaya çıkması için başka yol yoktur ve bir yönlendirici sessiz bir yolu unutur), `firstRetryMs` 1000, `lastRetryMs` 30000.
@@ -493,7 +515,7 @@ Erişim `public | players | shared | server`'dır. Bir düğümün (node) path, 
 Yol izlenene eşitse ya da onun altındaysa true; boş yol her şeyi izler.
 
 #### `Realtime` (sınıf)
-Durum: `watches` (yoldan dinleyicilere), `seen` (yol başına son revision; iki kez gelen bir değişiklik bir kez gösterilsin diye), `revision`, `pinger`, `retry`, `retryMs`, `connecting`. Bağlantı için bir `listener` nesnesi vardır: `push` bir değişikliği ayrıştırıp iletir, `lost` yeniden bağlanır, `moved` yeniler (bağlantı yol değiştirdi).
+Alanlar: `connection`, `auth`, `watches` (yoldan `Watch`'larına), `known` (izlenen her yol için, o yolda hiçbir şeyin eksik olmadığı revision), `round` (her şey durduğunda artar, böylece öncesinden kalan bir cevap sonra duyulanlar hakkında bir şey söylemez), `pinger`, `retry`, `retryMs`, `connecting` ve `Connection.live`'ın çağırdığı `listener`.
 
 #### `Realtime.constructor(connection, auth)`
 `auth.onChange`'i kaydeder: bir oturum açma veya kapamadan sonra (bu istemcinin duyabildikleri değişir) bir ping zamanlayıcısı çalışıyorsa abonelikleri yeniler.
@@ -512,39 +534,41 @@ Durum: `watches` (yoldan dinleyicilere), `seen` (yol başına son revision; iki 
 
 #### `Realtime.subscribe(path, listener)`
 Dinleyiciyi ekler ve canlı bağlantıyı ve izlemeyi başlatır. Bir abonelikten çıkma (unsubscribe) fonksiyonu döndürür; bir yolun son dinleyicisi ayrıldığında `forget(path)` çalışır. Bir bağlantı en fazla 32 yolu dinleyebilir (`too_many_subscriptions`). Dinleyici önce şu an orada olanı alır, sonra her değişikliği.
+Aynı yoldaki başka bir dinleyici de orada şimdi olanı duyar, ilki hiçbir şeyi iki kez duymaz.
 
 #### `Realtime.close()`
 İzlemeleri ve seen'i temizler, ping'i ve yeniden denemeyi durdurur, bağlantıyı bırakır.
 
 #### `Realtime.start(path)` (özel)
-`connect`, sonra `watch`; başarısızlıkta `reconnect`.
+Bağlanır, sonra yolu izler. Bağlantı açılırken oyunun durdurduğu şey istenmez. Bir hata, bu arada her şey durmadıysa yeniden bağlanır.
 
 #### `Realtime.connect()` (özel)
-`realtime` modülü için canlı bağlantıyı bir seferde bir kez açar. Başarıda yeniden deneme gecikmesini sıfırlar ve ping'i başlatır.
+Aynı anda tek bağlanma: `connecting` sürenidir. Bir durdurma onu bırakır, böylece durdurmanın hemen ardından başlayan bir dinleme kendininkini yapar; `Connection.live` ikisine de aynı bağlantıyı verir.
 
 #### `Realtime.startPing()` (özel)
 Tek bir aralık (20 sn, UDP için 5 sn); `unref` edilir, böylece Node'u canlı tutmaz.
 
 #### `Realtime.ping()` (özel)
-`realtime.ping` oyuncunun durumunu taze tutar. Revision bizimkinden farklıysa `catchUp`. `timeout` veya `network_error` olursa canlı bağlantıyı bırakır; diğer hatalar sunucunun çalıştığı anlamına gelir ve yok sayılır.
+`realtime.ping` ile oyunun revision'ını sorar. `known` içindeki en eskisi sayılır: sonradan istenen bir yol, daha eskisinin kaçırmış olabileceğinden fazlasını bilir; o gerideyse `catchUp` oradan sorar. Ping giderken bir yolun bildiğinden küçük bir revision, oyunun baştan saymaya başladığını gösterir: dinleyicilerin duydukları unutulur ve her yol yeniden istenir. Cevap yoksa (`timeout`, `network_error`) bağlantı bırakılır, bir ret bırakmaz.
 
-#### `Realtime.catchUp()` (özel)
-Bizim revision'ımızdan beri `realtime.sync`. Sunucu `reset` derse her şeyi yeniler; değilse kaçırılan değişiklikleri iletir.
+#### `Realtime.catchUp(since)` (özel)
+`since` ile `realtime.sync` çağırır. `reset` (çok şey kaçırıldı) her yolu tazeler. Değilse değişiklikleri teslim eder ve her yol yeni revision'ı bilir.
 
 #### `Realtime.refresh()` (özel)
 Her yolu tek tek yeniden izler (bu arada neyin değiştiğini gösterir).
 
-#### `Realtime.watch(path)` (özel)
-`realtime.subscribe`, her kaydı iletir (`list` ve `after` ile sayfalayarak), sonra izlenen yolun altında olup sunucunun artık sahip olmadığı bilinen yollar için silinmiş bir değişiklik iletir. `revision`'ı yükseltir.
+#### `Realtime.watch(path, round)` (özel)
+Sunucuya bir yolun değişikliklerini göndermesini söyler (`realtime.subscribe`) ve orada olanı sayfa sayfa teslim eder. Bir dinleyicinin yolun altında bildiği ama sayfalarda olmayan şey bu arada silinmiştir ve bir kez silinmiş olarak teslim edilir. Sonra `known` sayfanın revision'ını tutar. Yol ya da her şey durdurulduysa (`round`) ortasında durur.
 
 #### `Realtime.deliver(change)` (özel)
-Revision'ı görülenden yeni olmayan bir değişikliği yok sayar. Saklar ve izlenen yolu onu kapsayan her dinleyiciyi çağırır (dinleyiciler önce kopyalanır; böylece biri içeride abonelikten çıkabilir; `tell` ile çağrılırlar).
+Bir değişikliği, yolu onu kapsayan ve bu revision'ı henüz duymamış her dinleyiciye verir. Başkası değişikliği duyarken duran bir dinleyici artık hiçbir şey duymaz.
 
 #### `Realtime.forget(path)` (özel)
 Artık hiçbir şey izlenmiyorsa temizler ve durdurur; değilse `realtime.unsubscribe` gönderir (hatalar yok sayılır).
 
 #### `Realtime.stop()` (özel)
 Ping ve yeniden deneme zamanlayıcılarını temizler ve bağlantıyı bırakır.
+`round` artar, `connecting` ve `known` bırakılır; böylece öncesinden kalan hiçbir şey sonra başlayan bir dinlemeye dokunmaz.
 
 #### `Realtime.reconnect()` (özel)
 Yalnızca izleme varsa ve bekleyen bir yeniden deneme yoksa. `retryMs` çarpı rastgele 0.5 ile 1 kadar bekler (istemciler geri dönen bir sunucuya hep birlikte saldırmasın diye), `retryMs`'i 30 sn'ye kadar ikiye katlar, sonra bağlanır ve yeniler; başarısızlıkta yeniden dener.
@@ -628,6 +652,7 @@ Beklemeden bir move paketi gönderir (nesne, epoch, artırılmış seq, sunucu z
 
 #### `Room.attach(open)`
 `Rooms.join` tarafından çağrılır. Hattı olay geri çağrılarıyla açar (`push`, `packet`, `lost`; bir kayıp `ended`'ı ayarlar ve `lost`'u bir kez ateşler), sonra `hello` der ve `players`'ı saklar.
+İlk mesajın altında kopan bağlantı `network_error`'dur: onsuz oyuncu odada değildir.
 
 #### `Room.say(type, data)` (özel)
 Oda bittiyse veya hat yoksa `room_not_found` ile reddeder.
@@ -672,7 +697,9 @@ JSON olayları: `room.ping`, `room.state`, geri kalan her şey `event`'e.
 Kodun, eşleştirmenin veya oyuncunun bu oyuncuyu gönderdiği en yeni açık oda; yoksa null.
 
 #### `Rooms.match(template, options)`
-Bölge, verilen ya da `nearestRegion()`'dır. Geçerli oda id'sini `before` olarak hatırlar, `/api/rooms/match`'e POST yapar, sonra her saniye `/api/rooms/current`'ı yoklar (poll). Başka id'li bir oda göründüğünde döner. Hat oyuncuyu unuttuysa (`waiting` false; sunucu yeniden başlamasından veya uzun beklemeden sonra) yeniden eşleştirir. Bir iptal sinyali `aborted` ile reddeder. Yoklama sırasındaki her hata (`aborted` dahil) hattı `cancel()` ile iptal eder ve yeniden fırlatır; en baştaki `/api/rooms/match` çağrısından gelen hata bu iptal olmadan fırlatılır.
+Bir oda için sırada bekler. Bölge: verilen ya da en yakını. Oyuncunun içinde olduğu odayı hatırlar, `rooms.match` ister, sonra her saniye `rooms.current`'a bakar: başka id'li bir oda beklemeyi bitirir, oyuncuyu unutan sıra yeniden alınır. `rooms.match`'in cevabı kaybolduysa (`unsure`) oyuncu sırada olabilir, bekleme sürer.
+
+`signal` onu her an durdurur: yoldaki bir soru olduğu gibi bırakılır, yalnızca sırada yer alan çağrı beklenir, böylece ardından gelen `rooms.cancel` oyuncuyu orada bulur. İlk yerden önceki bir durdurma hiç yer istemez. Daha yeni bir bekleme başladıysa iptal gitmez: bir oyuncunun sırada tek yeri vardır ve o en yeninindir.
 
 #### `Rooms.cancel()`
 `/api/rooms/cancel`; oyuncu bekliyorduysa true.
@@ -688,12 +715,14 @@ Bölge, verilen ya da `nearestRegion()`'dır. Geçerli oda id'sini `before` olar
 
 #### `Rooms.nearestRegion()`
 Her bölgenin probe'una ping atar (probe boş dizgeyse `this.http.url`; null ise ya da `serverAddress` kabul etmezse atlanır) ve en hızlısını döndürür; hiçbiri cevap vermezse varsayılanı. İkiden az bölge varsa ping atmaz ve ilk bölgenin adını döndürür (liste boşsa varsayılanı).
+En çok ilk 32 bölgeye ping atılır, cevabı 3 saniyeden uzun süren yakın sayılmaz.
 
 #### `Rooms.join(roomId, options)`
 Format varsayılan olarak binary'dir. POST `/api/rooms/join` bir bilet (ticket), sunucu url'si, oda bilgisi ve WebTransport bilgisi verir. Başka bir sunucudaki oda için adres `serverAddress` kuralından geçer (geçmezse `invalid_url` fırlatır, bilet hiçbir yere gitmez) ve hedef seçenekler oraya işaret eder (`fixed`, yani o sunucu home söylemez). `room.attach` sonra yolu seçer: `keyExchange` `tls` ise ve `linkCipher` şifreyi kabul ediyorsa Node'da TCP/UDP linki; mod bunu istiyorsa, format binary ise, bilgi mevcutsa ve kullanılabilirse 4 saniyelik zaman aşımıyla WebTransport (başarısızlıkta yeni bilet alır, çünkü ilki kullanıldı); aksi halde `/api/socket?ticket=...` adresinde ikili veya JSON hatla bir WebSocket. `Room` döndürür. `/api/rooms/join` çağrısının kendisi her zaman SDK'nın geçerli sunucusuna (`this.http`) gider; yalnızca link, WebTransport ve WebSocket bağlantıları odanın kendi sunucusunu kullanır.
 
 #### `Rooms.onAssigned(listener)`
 Her 2 saniyede `current()`'ı yoklar; yeni bir oda id'si göründüğünde dinleyiciyi çağırır. Başarısız kontroller yok sayılır; hata fırlatan bir dinleyici bildirilir ve yoklama sürer. Bir durdurma fonksiyonu döndürür.
+Başka bir oyuncu giriş yaptıktan sonra gelen cevap atılır.
 
 #### `Rooms.state()` (özel)
 `/api/rooms/current`, `{room, waiting}`.
@@ -703,6 +732,7 @@ Oyuncu token'ıyla `request` POST.
 
 #### `Rooms.ping(server)` (özel)
 Bir ısınma GET'i, sonra `/api/network/ping`'e 3 zamanlı GET; ms cinsinden en iyi süre; her başarısızlıkta null.
+Her ping en çok `pingWaitMs`, daha azsa `timeoutMs` bekler.
 
 #### `Rooms.playerToken()` (özel)
 Token'ı verir ya da `not_signed_in` fırlatır.
@@ -758,11 +788,14 @@ Boşaltır.
 | `assignedPollMs` | 2000 | `onAssigned` yoklaması |
 | `matchPollMs` | 1000 | `match` yoklaması |
 | `pingRounds` | 3 | zamanlı bölge ping'leri |
+| `pingWaitMs` | 3000 | bir bölgenin tek pingi için en uzun bekleme |
+| `maxRegions` | 32 | ping atılan bölgeler |
 | `webTransportTimeoutMs` | 4000 | WebTransport'tan vazgeçme |
 | `clockSmoothing` | 0.2 | oda saati yumuşatma |
 | `defaultDelay` | 0.1 sn | çizim gecikmesi |
 | `headerSize`/`tagSize` (link.ts) | 25 / 16 | Self paket başlığı/etiketi |
 | `resendMs` | 250 | UDP yeniden gönderme |
+| `forgottenMs` (link.ts) | 4 dk | bundan uzun sessiz kalan bağlantı kullanılmaz |
 | Oturum anahtarı | `ansekai.<gameKey>.session` | kayıtlı oturum |
 | Home anahtarı | `ansekai.<gameKey>.home` | `{origin, home}`: hatırlanan home ve ait olduğu adres |
 | Content anahtarı | `ansekai.content.<gameKey>.<language>` | kayıtlı içerik |
@@ -780,6 +813,8 @@ Boşaltır.
 - `messages` haritasında olmayan hata kodları genel "The server said <code>." metnini verir.
 - realtime'daki zamanlayıcılar ve TCP/UDP link soketleri `unref` edilir, bu yüzden tek başlarına Node'u canlı tutmazlar. Bir WebSocket veya WebTransport bağlantısının Node'u canlı tutup tutmadığı (belirsiz: çalışma zamanına bağlı); yine de çıkmadan önce `client.close()` çağırın.
 - UDP yeniden göndermeleri aynı çağrıyı yeni sayaçlarla yeniden mühürler; sunucunun kopyaları yok saymesi gerekir (belirsiz: sunucunun kopyaları nasıl ayıkladığı).
+- `unsure` olan bir hatadan sonra bir yazmayı asla yeniden gönderme, çalışmış olabilir. Neyin kendiliğinden yeniden gidebileceğini `goesTwice` söyler.
+- `realtime.ts` içinde her `await`'ten sonra `round`'u karşılaştır: oyun her şeyi durdurup yeniden başlatmış olabilir.
 
 ## Nasıl değiştirilir
 

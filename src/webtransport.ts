@@ -1,7 +1,7 @@
-import { AnsekaiError } from "./errors.js";
+import { AnsekaiError, unanswered } from "./errors.js";
 import { request, type HttpOptions } from "./http.js";
 import { readMessage } from "./listeners.js";
-import { maxMessage, pieces, toAnswer, type Answer, type Call, type FileHead, type FileMove, type FileReply, type LiveEvents, type Transport } from "./transport.js";
+import { maxMessage, PendingCalls, pieces, type Answer, type Call, type FileHead, type FileMove, type FileReply, type LiveEvents, type Transport } from "./transport.js";
 import { packets, WireReader, WireWriter } from "./wire.js";
 
 // WebTransport for rooms in a browser: one stream for what must arrive, datagrams for the state and the pings
@@ -147,7 +147,7 @@ export async function openWebTransport(url: string, info: WebTransportInfo, even
     open = false;
 
     for (const entry of waiting.values()) {
-      entry.reject(new AnsekaiError("network_error"));
+      entry.reject(unanswered("network_error", "room.say"));
     }
 
     waiting.clear();
@@ -249,33 +249,29 @@ const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 const infos = new Map<string, Promise<WebTransportInfo | null>>();
 
-type Pending = { resolve: (answer: Answer) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> };
-
 // The modules over WebTransport: the same JSON calls and changes as on the WebSocket, on one stream
 class ModuleTransport implements Transport {
   readonly protocol = "webtransport";
-  private readonly pending = new Map<number, Pending>();
+  private readonly calls: PendingCalls;
   private events: LiveEvents | null = null;
-  private nextId = 1;
   private open = true;
 
   constructor(
     private readonly session: WebTransport,
     private readonly writer: WritableStreamDefaultWriter<Uint8Array>,
     readable: ReadableStream<Uint8Array>,
-    private readonly timeoutMs: number,
+    timeoutMs: number,
   ) {
-    const lost = () => {
-      if (this.open) {
-        this.open = false;
-        this.failAll();
-        session.close();
-        this.events?.lost();
-      }
-    };
+    this.calls = new PendingCalls(timeoutMs, () => {
+      this.events?.lost();
+      this.retire();
+    });
 
-    void readPackets(readable, (packet) => this.take(textDecoder.decode(packet))).then(lost);
-    session.closed.then(lost, lost);
+    void readPackets(readable, (packet) => this.take(textDecoder.decode(packet))).then(() => this.lost());
+    session.closed.then(
+      () => this.lost(),
+      () => this.lost(),
+    );
   }
 
   listen(events: LiveEvents | null) {
@@ -287,17 +283,10 @@ class ModuleTransport implements Transport {
       return Promise.reject(new AnsekaiError("network_error"));
     }
 
-    const id = this.nextId++;
-    const text = textEncoder.encode(JSON.stringify({ id, method: call.method, params: call.params ?? {}, token: call.token }));
+    return this.calls.send(call, (text) => {
+      const bytes = textEncoder.encode(text);
 
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new AnsekaiError("timeout"));
-      }, this.timeoutMs);
-
-      this.pending.set(id, { resolve, reject, timer });
-      void this.writer.write(concat(quicVarint(text.length), text)).catch(() => this.close());
+      void this.writer.write(concat(quicVarint(bytes.length), bytes)).catch(() => this.lost());
     });
   }
 
@@ -307,6 +296,16 @@ class ModuleTransport implements Transport {
       throw new AnsekaiError("network_error");
     }
 
+    const ended = this.calls.file();
+
+    try {
+      return await this.move(head, body, move);
+    } finally {
+      ended();
+    }
+  }
+
+  private async move(head: FileHead, body: Blob | null, move: FileMove): Promise<FileReply> {
     const stream = await this.session.createBidirectionalStream();
     const writer = stream.writable.getWriter();
     const reader = stream.readable.getReader();
@@ -315,6 +314,8 @@ class ModuleTransport implements Transport {
       void writer.abort().catch(() => {});
       void reader.cancel().catch(() => {});
     };
+
+    let whole = false; // Its last byte left, the server may have the file from here on
 
     move.signal?.addEventListener("abort", aborted, { once: true });
 
@@ -331,6 +332,7 @@ class ModuleTransport implements Transport {
         }
       }
 
+      whole = body !== null;
       await writer.close();
 
       // The answer is a head framed like a packet, then the bytes of a download until the end of the stream
@@ -397,48 +399,34 @@ class ModuleTransport implements Transport {
 
       return { status: reply.status, headers: reply.headers ?? {}, body: reply.body, bytes };
     } catch (error) {
-      throw move.signal?.aborted ? new AnsekaiError("aborted") : error instanceof AnsekaiError ? error : new AnsekaiError("network_error");
+      throw move.signal?.aborted ? new AnsekaiError("aborted") : unanswered("network_error", `storage.${head.method}`, whole);
     } finally {
       move.signal?.removeEventListener("abort", aborted);
     }
   }
 
   private take(text: string) {
-    const message = JSON.parse(text) as { event?: string; id?: number; reply?: unknown };
+    const change = this.calls.take(text);
 
-    if (message.event) {
-      this.events?.push(text);
-      return;
-    }
-
-    const entry = this.pending.get(message.id ?? 0);
-
-    if (!entry) {
-      return;
-    }
-
-    clearTimeout(entry.timer);
-    this.pending.delete(message.id ?? 0);
-
-    try {
-      entry.resolve(toAnswer(JSON.stringify(message.reply)));
-    } catch (error) {
-      entry.reject(error as Error);
+    if (change !== null) {
+      this.events?.push(change);
     }
   }
 
-  private failAll() {
-    for (const entry of this.pending.values()) {
-      clearTimeout(entry.timer);
-      entry.reject(new AnsekaiError("network_error"));
+  private lost() {
+    if (this.open) {
+      this.close();
+      this.events?.lost();
     }
+  }
 
-    this.pending.clear();
+  retire() {
+    this.calls.whenDone(() => this.close());
   }
 
   close() {
     this.open = false;
-    this.failAll();
+    this.calls.fail();
     this.session.close();
   }
 }

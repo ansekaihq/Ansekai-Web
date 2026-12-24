@@ -215,6 +215,8 @@ An object of the world, like a ball, comes with its `key` and the authority `"se
 
 Everything throws `AnsekaiError` with `code`, `status`, `retryAfter` in seconds and a `message` for people.
 
+A call that got no answer has `status` 0. `network_error` says that the server can't be reached, `connection_lost` that the call left and the connection broke before the answer, `timeout` that no answer came in time. `unsure` is true when the server may have run it anyway: read what is there before you send a write again. The SDK repeats a call by itself only when it changes nothing, like `data.get`, or never left, so `data.increment`, a plugin call or an upload runs once. A browser doesn't say why a call over HTTP failed, so a write that ended with `network_error` is `unsure` there. A write with a `version` is safe to repeat, the server refuses the second one.
+
 A listener that throws stops neither the others nor the connection, its error shows in the console like any other.
 
 ## Example

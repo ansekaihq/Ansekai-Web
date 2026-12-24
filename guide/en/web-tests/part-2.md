@@ -204,6 +204,15 @@ Even a 401 carries the header, so `preferredProtocol` is `udp`. Calls `close()` 
 #### `an upgrade needs a player`
 `upgrade` without a session rejects `not_signed_in` and sends no request.
 
+#### `an error that comes late from the session before leaves the new one alone`
+`me` and a call of data are answered with `token_expired` after another guest signed in: the call fails and the new session stays.
+
+#### `a sign in that a sign out or a newer one overtook signs nobody in`
+The answer comes after a `logout`, then after another `guest`: it throws `aborted`.
+
+#### `an upgrade that ends late doesn't rename the player who is here now`
+The answer of the old guest changes nothing of the new one.
+
 ### `test/browser.test.mjs` — how `Connection` picks a browser road (webtransport / websocket / http)
 
 Uses `Connection` from `dist/transport.js` directly. Idea: a module set to TCP or UDP names the roads a browser may use instead (the "browser" list); the connection tries them in order. Helpers: `settle()` waits 10 ms (the move to another road happens in the background after the first call); `road(protocol, answer)` makes a fake road with `send` and `close`; `opener(failing)` returns `{asked, open}` where `open(protocol)` records the protocol and throws `AnsekaiError("network_error")` if it is in `failing`. The third `Connection` argument is the list of roads this runtime can open.
@@ -342,8 +351,8 @@ A 421 of options with `fixed` moves nothing.
 #### `a server that says the game is elsewhere sends the call there once`
 Lookup is 404, then the login gets 421 `wrong_home` with `home`; the call is repeated once on that home.
 
-#### `a home that stops answering is asked about again and the call goes to the new one`
-The home dies while the game runs: the call fails, the client asks the original address for the home, retries there, and updates the saved value.
+#### `a home that stops answering is asked about again, a read goes to the new one at once and a write the next time`
+The home dies while the game runs. The client asks the original address for the home and saves the new one. A read goes there at once; a write fails with `unsure`, because a browser doesn't say whether it reached the server that went away, and the next one goes to the new home.
 
 #### `a home that misses one call is kept while the address the game was given is down`
 Neither answers once: the error is `network_error`, the note stays and the next call goes to the home.
@@ -360,6 +369,21 @@ Counters 1, 3, 2, 3, 2, 1, 0, 70, 7, 6, 7, 71: each counts once, 6 is 64 behind 
 
 #### `a message that can't be read ends neither the link nor the process, a length no packet has ends the link`
 Broken JSON, noise and a reply without a body over TCP: the next change still arrives. A frame of 4 GiB closes the link and `lost` is called.
+
+#### `a link over tcp that ends lets its calls go at once, a write says that it may have run`
+The server closes under a write and a read: `connection_lost` with `unsure`, and `network_error`. A call after that is refused at once.
+
+#### `a link the server forgot is left: after five quiet minutes, and after a call that heard nothing at all`
+The clock goes five minutes on and the link is `stale`. A server that never answers: the call times out and the owner hears `lost`.
+
+### `test/lost.test.mjs` — calls and files whose answer never comes
+Calls and files whose answer never comes, against a raw server of the test and a `FileSocket` that takes bytes and closes.
+
+#### `over http a write that reached the server goes once and says so, one that never left says that too`
+The server takes the request and closes: `connection_lost`, `unsure`, and it came once. With the server gone the next one is a `network_error` that isn't `unsure`, Node knows that no connection opened.
+
+#### `a file that left whole goes once, one that didn't goes over http`
+The socket closes after the last byte: `connection_lost` and no second upload. It closes after the first piece: the file goes over HTTP.
 
 ### `test/live.test.mjs` — tests against a real server (skipped unless set)
 
@@ -409,6 +433,27 @@ Mocks `setTimeout`. After a close, the protocol drops to `http`, and after 1000 
 #### `a ping shows a change that went missing`
 Mocks `setInterval`; after 20000 ms the client sends `realtime.ping`; if the revision is ahead it sends `realtime.sync` with `since` = its own revision (1) and delivers the returned changes.
 
+#### `a listen that stops and starts again at once hears every change and comes back after a cut`
+One listener stops before its connection is there and another starts at once, like an effect of React in development: one socket stays, changes arrive, and a cut is followed by a new connection.
+
+#### `a listen that stops before its connection is there leaves none open`
+The socket that opens for nobody is closed and nothing is asked on it.
+
+#### `another listener on a path starts with what is there now, the first one hears nothing twice`
+Two listeners on one path, then a change both hear.
+
+#### `a change that got lost comes although another path was asked for after it`
+Nobody tells of a change under `a`, then `b` is listened to and knows the newer revision: the next ping still asks `realtime.sync` from where `a` stood, once.
+
+#### `a game that counts from the beginning again is heard again`
+The revision goes from 90 to 2: every path is asked for again and small revisions count.
+
+#### `a call on the connection a module leaves still gets its answer`
+An answer moves the module to HTTP while a write waits on the socket: the write gets its answer there, isn't sent over HTTP, and the socket closes after it.
+
+#### `a write whose connection broke says that the server may have done it, a read doesn't`
+The socket closes under both.
+
 #### `a ping that gets no answer starts over, a refusal doesn't`
 A ping refused with `sdk_disabled` (403) leaves the socket open (it is an answer, not silence). (The title also says a missing answer restarts the connection; that half is not asserted here.)
 
@@ -449,6 +494,15 @@ It polls `/api/rooms/current` (the test waits 2100 ms, so the poll gap is at mos
 
 #### `a stopped match leaves the line`
 Aborting the `signal` rejects `aborted` and the SDK posts `/api/rooms/cancel`.
+
+#### `a wait in line stops while a call of it is on its way`
+The question for the room never gets an answer: the abort ends the wait at once and leaves the line.
+
+#### `a wait that is stopped before it asked for a place asks for none`
+No `rooms.match` and no `rooms.cancel` goes out.
+
+#### `a region that never answers doesn't hold the others up`
+One region hangs, the other one is chosen after the wait of a ping.
 
 ### `test/timeline.test.mjs` — `Timeline`, `Room` clock and the binary wire format
 

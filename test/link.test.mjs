@@ -117,3 +117,71 @@ test("a message that can't be read ends neither the link nor the process, a leng
   socket.write(Buffer.from([0xff, 0xff, 0xff, 0xff, 1]));
   await gone;
 });
+
+async function overTcp(t) {
+  const peer = new Peer();
+  const server = createServer();
+
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+
+  const connected = once(server, "connection");
+  const link = await openLink(peer.http({ tcpPort: server.address().port }), "tcp", "data");
+  const [socket] = await connected;
+
+  socket.on("error", () => {});
+  t.after(() => link.close());
+
+  return { link, socket };
+}
+
+test("a link over tcp that ends lets its calls go at once, a write says that it may have run", async (t) => {
+  const { link, socket } = await overTcp(t);
+  let lost = 0;
+
+  link.listen({ push: () => {}, lost: () => lost++ });
+
+  const write = assert.rejects(link.send({ method: "data.increment" }), { code: "connection_lost", unsure: true });
+  const read = assert.rejects(link.send({ method: "data.get" }), { code: "network_error", unsure: false });
+
+  await once(socket, "data");
+  socket.destroy();
+  await Promise.all([write, read]);
+  assert.equal(lost, 1);
+  assert.equal(link.stale(), true);
+
+  // Nothing leaves on it anymore
+  await assert.rejects(link.send({ method: "data.increment" }), { code: "network_error", unsure: false });
+});
+
+test("a link the server forgot is left: after five quiet minutes, and after a call that heard nothing at all", async (t) => {
+  const peer = new Peer();
+  const server = createSocket("udp4");
+
+  server.bind(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+
+  const http = { ...peer.http({ udpPort: server.address().port }), timeoutMs: 300 };
+  const quiet = await openLink(http, "udp", "data");
+  const real = Date.now;
+
+  t.after(() => {
+    Date.now = real;
+    quiet.close();
+  });
+  assert.equal(quiet.stale(), false);
+  Date.now = () => real() + 5 * 60 * 1000;
+  assert.equal(quiet.stale(), true);
+  Date.now = real;
+
+  const silent = await openLink(http, "udp", "data");
+  let lost = 0;
+
+  silent.listen({ push: () => {}, lost: () => lost++ });
+  await assert.rejects(silent.send({ method: "data.set" }), { code: "timeout", unsure: true });
+  await later(10);
+  assert.equal(lost, 1);
+  assert.equal(silent.stale(), true);
+});

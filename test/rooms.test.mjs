@@ -142,3 +142,67 @@ test("a stopped match leaves the line", async () => {
   await assert.rejects(ansekai.rooms.match("arena", { region: "Asia", signal: controller.signal }), { code: "aborted" });
   assert.ok(calls.some((entry) => entry.path === "/api/rooms/cancel"));
 });
+
+// A server for a wait in line, hang names a path that never answers
+function line(hang, regions = { regions: [{ name: "eu", probe: "" }], default: "eu" }) {
+  const calls = [];
+  const fetch = (url, init) => {
+    const path = new URL(url).pathname;
+
+    calls.push(path);
+
+    if (path === hang && calls.filter((call) => call === path).length >= (path === "/api/rooms/current" ? 2 : 1)) {
+      return new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal.reason), { once: true }));
+    }
+
+    const body = { "/api/players/login": session, "/api/rooms/regions": regions, "/api/rooms/current": { room: null, waiting: true }, "/api/rooms/cancel": { was: true } }[path] ?? {};
+
+    return Promise.resolve(new Response(JSON.stringify(body)));
+  };
+
+  return { ansekai: createClient({ url: "http://game.test", gameKey: "key", storage: memoryStorage(), fetch: alone(fetch) }), calls };
+}
+
+test("a wait in line stops while a call of it is on its way", { timeout: 5000 }, async () => {
+  const { ansekai, calls } = line("/api/rooms/current");
+  const stop = new AbortController();
+
+  await ansekai.auth.login("hero@example.com", "a good password");
+
+  const wait = ansekai.rooms.match("arena", { signal: stop.signal });
+
+  while (calls.filter((path) => path === "/api/rooms/current").length < 2) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+
+  const began = performance.now();
+
+  stop.abort();
+  await assert.rejects(wait, { code: "aborted" });
+  assert.ok(performance.now() - began < 500);
+  assert.equal(calls.at(-1), "/api/rooms/cancel");
+});
+
+test("a wait that is stopped before it asked for a place asks for none", async () => {
+  const { ansekai, calls } = line();
+
+  await ansekai.auth.login("hero@example.com", "a good password");
+  await assert.rejects(ansekai.rooms.match("arena", { signal: AbortSignal.abort() }), { code: "aborted" });
+  assert.ok(!calls.includes("/api/rooms/match") && !calls.includes("/api/rooms/cancel"));
+});
+
+test("a region that never answers doesn't hold the others up", { timeout: 5000 }, async () => {
+  const fetch = (url, init) => {
+    if (new URL(url).host === "dead.test") {
+      return new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true }));
+    }
+
+    const body = String(url).endsWith("/login") ? session : { regions: [{ name: "dead", probe: "http://dead.test" }, { name: "eu", probe: "" }], default: "dead" };
+
+    return Promise.resolve(new Response(JSON.stringify(body)));
+  };
+  const ansekai = createClient({ url: "http://game.test", gameKey: "key", storage: memoryStorage(), timeoutMs: 100, fetch: alone(fetch) });
+
+  await ansekai.auth.login("hero@example.com", "a good password");
+  assert.equal(await ansekai.rooms.nearestRegion(), "eu");
+});

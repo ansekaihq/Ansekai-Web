@@ -1,37 +1,30 @@
-import { AnsekaiError } from "./errors.js";
+import { AnsekaiError, unanswered } from "./errors.js";
 import type { HttpOptions } from "./http.js";
 import { readMessage } from "./listeners.js";
-import { pieces, toAnswer, type Answer, type Call, type FileHead, type FileMove, type FileReply, type LiveEvents, type Transport } from "./transport.js";
+import { PendingCalls, pieces, type Answer, type Call, type FileHead, type FileMove, type FileReply, type LiveEvents, type Transport } from "./transport.js";
 
 const filePiece = 16 * 1024; // The server takes messages up to this size
 const fileAhead = 1024 * 1024; // Bytes that wait in the socket before the next piece goes
-
-type Pending = {
-  resolve: (answer: Answer) => void;
-  reject: (error: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
-};
-
-type Message = { event?: string; id?: number; reply?: unknown };
 
 // TLS of the server protects this one, every call and change is one JSON text
 class SocketTransport implements Transport {
   readonly protocol = "websocket";
   private readonly socket: WebSocket;
   private readonly http: HttpOptions;
-  private readonly timeoutMs: number;
-  private readonly pending = new Map<number, Pending>();
+  private readonly calls: PendingCalls;
   private events: LiveEvents | null = null;
-  private nextId = 1;
 
   constructor(socket: WebSocket, http: HttpOptions) {
     this.socket = socket;
     this.http = http;
-    this.timeoutMs = http.timeoutMs;
+    this.calls = new PendingCalls(http.timeoutMs, () => {
+      this.events?.lost();
+      this.retire();
+    });
 
     socket.addEventListener("message", (event) => readMessage(() => this.take(String(event.data))));
     socket.addEventListener("close", () => {
-      this.failAll();
+      this.calls.fail(this.socket.bufferedAmount);
       this.events?.lost();
     });
   }
@@ -45,17 +38,7 @@ class SocketTransport implements Transport {
       return Promise.reject(new AnsekaiError("network_error"));
     }
 
-    const id = this.nextId++;
-
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new AnsekaiError("timeout"));
-      }, this.timeoutMs);
-
-      this.pending.set(id, { resolve, reject, timer });
-      this.socket.send(JSON.stringify({ id, method: call.method, params: call.params ?? {}, token: call.token }));
-    });
+    return this.calls.send(call, (text) => this.socket.send(text));
   }
 
   // A file takes a WebSocket of its own, so its bytes never wait in front of the calls on this one
@@ -64,40 +47,19 @@ class SocketTransport implements Transport {
   }
 
   private take(text: string) {
-    const message = JSON.parse(text) as Message;
+    const change = this.calls.take(text);
 
-    if (message.event) {
-      this.events?.push(text);
-      return;
-    }
-
-    const entry = this.pending.get(message.id ?? 0);
-
-    if (!entry) {
-      return;
-    }
-
-    clearTimeout(entry.timer);
-    this.pending.delete(message.id ?? 0);
-
-    try {
-      entry.resolve(toAnswer(JSON.stringify(message.reply)));
-    } catch (error) {
-      entry.reject(error as Error);
+    if (change !== null) {
+      this.events?.push(change);
     }
   }
 
-  private failAll() {
-    for (const entry of this.pending.values()) {
-      clearTimeout(entry.timer);
-      entry.reject(new AnsekaiError("network_error"));
-    }
-
-    this.pending.clear();
+  retire() {
+    this.calls.whenDone(() => this.socket.close());
   }
 
   close() {
-    this.failAll();
+    this.calls.fail(this.socket.bufferedAmount);
     this.socket.close();
   }
 }
@@ -140,7 +102,11 @@ export function moveFile(http: HttpOptions, head: FileHead, body: Blob | null, m
     let reply: Omit<FileReply, "bytes"> | null = null;
     let length = 0;
     let got = 0;
+    let sent = 0;
     let done = false;
+
+    // An upload that left whole may be a file already, before that the server has none
+    const broke = () => unanswered("network_error", `storage.${head.method}`, body !== null && sent === body.size && socket.bufferedAmount === 0);
 
     socket.binaryType = "arraybuffer";
 
@@ -154,7 +120,7 @@ export function moveFile(http: HttpOptions, head: FileHead, body: Blob | null, m
       socket.close();
 
       if (error || !reply) {
-        reject(error ?? new AnsekaiError("network_error"));
+        reject(error ?? broke());
         return;
       }
 
@@ -185,7 +151,7 @@ export function moveFile(http: HttpOptions, head: FileHead, body: Blob | null, m
         try {
           head = JSON.parse(event.data) as typeof head;
         } catch {
-          finish(new AnsekaiError("network_error"));
+          finish(broke());
           return;
         }
 
@@ -210,8 +176,8 @@ export function moveFile(http: HttpOptions, head: FileHead, body: Blob | null, m
       }
     });
 
-    socket.addEventListener("close", () => finish(reply && got >= length ? null : new AnsekaiError("network_error")));
-    socket.addEventListener("error", () => finish(new AnsekaiError("network_error")));
+    socket.addEventListener("close", () => finish(reply && got >= length ? null : broke()));
+    socket.addEventListener("error", () => finish(broke()));
     socket.addEventListener(
       "open",
       () => {
@@ -222,8 +188,6 @@ export function moveFile(http: HttpOptions, head: FileHead, body: Blob | null, m
         }
 
         void (async () => {
-          let sent = 0;
-
           for await (const piece of pieces(body, filePiece)) {
             // A slow network fills the socket, the next piece waits for room
             while (socket.bufferedAmount > fileAhead && !done) {

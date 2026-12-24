@@ -204,6 +204,15 @@ Hem `preferredProtocol` hem `protocol` `http` olur.
 #### `an upgrade needs a player`
 Oturumsuz `upgrade`, `not_signed_in` ile reddeder ve hiçbir istek göndermez.
 
+#### `an error that comes late from the session before leaves the new one alone`
+`me` ve bir data çağrısı, başka bir misafir girdikten sonra `token_expired` ile cevaplanır: çağrı başarısız olur ve yeni oturum kalır.
+
+#### `a sign in that a sign out or a newer one overtook signs nobody in`
+Cevap bir `logout`'tan, sonra başka bir `guest`'ten sonra gelir: `aborted` fırlatır.
+
+#### `an upgrade that ends late doesn't rename the player who is here now`
+Eski misafirin cevabı yenisinde hiçbir şeyi değiştirmez.
+
 ### `test/browser.test.mjs` — `Connection`'ın bir tarayıcı yolunu nasıl seçtiği (webtransport / websocket / http)
 
 `dist/transport.js` içindeki `Connection`'ı doğrudan kullanır. Fikir: TCP ya da UDP olarak ayarlanmış bir modül, bunun yerine tarayıcının kullanabileceği yolları adlandırır ("browser" listesi); bağlantı bunları sırayla dener. Yardımcılar: `settle()` 10 ms bekler (başka bir yola geçiş, ilk çağrıdan sonra arka planda olur); `road(protocol, answer)` `send` ve `close` içeren sahte bir yol yapar; `opener(failing)` `{asked, open}` döndürür, burada `open(protocol)` protokolü kaydeder ve `failing` içindeyse `AnsekaiError("network_error")` fırlatır. `Connection`'ın üçüncü argümanı, bu çalışma ortamının (runtime) açabildiği yolların listesidir.
@@ -342,8 +351,8 @@ Sorguda, bir çağrının ve content'in 421'inde: oraya hiç istek gitmez, hata 
 #### `a server that says the game is elsewhere sends the call there once`
 Sorgu 404 verir, sonra giriş `home` ile 421 `wrong_home` alır; çağrı o home üzerinde bir kez tekrarlanır.
 
-#### `a home that stops answering is asked about again and the call goes to the new one`
-Home oyun çalışırken ölür: çağrı başarısız olur, istemci home'u özgün adrese sorar, orada yeniden dener ve kayıtlı değeri günceller.
+#### `a home that stops answering is asked about again, a read goes to the new one at once and a write the next time`
+Home oyun çalışırken ölür. İstemci home'u özgün adrese sorar ve yenisini kaydeder. Bir okuma hemen oraya gider; bir yazma `unsure` ile başarısız olur, çünkü tarayıcı onun giden sunucuya ulaşıp ulaşmadığını söylemez, ve bir sonraki yeni home'a gider.
 
 #### `a home that misses one call is kept while the address the game was given is down`
 İkisi de bir kez cevap vermez: hata `network_error` olur, not kalır ve sonraki çağrı home'a gider.
@@ -360,6 +369,21 @@ Sayaçlar 1, 3, 2, 3, 2, 1, 0, 70, 7, 6, 7, 71: her biri bir kez sayılır, 6 is
 
 #### `a message that can't be read ends neither the link nor the process, a length no packet has ends the link`
 TCP üzerinden bozuk JSON, gürültü ve gövdesiz bir cevap: sonraki değişiklik yine gelir. 4 GiB'lık bir çerçeve linki kapatır ve `lost` çağrılır.
+
+#### `a link over tcp that ends lets its calls go at once, a write says that it may have run`
+Sunucu bir yazmanın ve bir okumanın altında kapatır: `unsure` ile `connection_lost`, ve `network_error`. Sonraki bir çağrı hemen reddedilir.
+
+#### `a link the server forgot is left: after five quiet minutes, and after a call that heard nothing at all`
+Saat beş dakika ilerler ve bağlantı `stale` olur. Hiç cevap vermeyen bir sunucu: çağrı zaman aşımına uğrar ve sahibi `lost` duyar.
+
+### `test/lost.test.mjs` — cevabı hiç gelmeyen çağrılar ve dosyalar
+Cevabı hiç gelmeyen çağrılar ve dosyalar; testin ham sunucusuna ve bayt alıp kapanan bir `FileSocket`'e karşı.
+
+#### `over http a write that reached the server goes once and says so, one that never left says that too`
+Sunucu isteği alır ve kapatır: `connection_lost`, `unsure`, ve bir kez gelmiştir. Sunucu yokken sonraki `unsure` olmayan bir `network_error`'dur, Node hiç bağlantı açılmadığını bilir.
+
+#### `a file that left whole goes once, one that didn't goes over http`
+Soket son bayttan sonra kapanır: `connection_lost` ve ikinci yükleme yok. İlk parçadan sonra kapanır: dosya HTTP ile gider.
 
 ### `test/live.test.mjs` — gerçek bir sunucuya karşı testler (ayarlanmadıkça atlanır)
 
@@ -409,6 +433,27 @@ Son aboneliğin durdurma fonksiyonunu çağırmak soketi kapatır (readyState 3)
 #### `a ping shows a change that went missing`
 `setInterval`'i taklit eder; 20000 ms sonra istemci `realtime.ping` gönderir; revizyon ilerideyse `since` = kendi revizyonu (1) ile `realtime.sync` gönderir ve dönen değişiklikleri iletir.
 
+#### `a listen that stops and starts again at once hears every change and comes back after a cut`
+Bir dinleyici bağlantısı gelmeden durur ve hemen başkası başlar, React'in geliştirmedeki effect'i gibi: tek soket kalır, değişiklikler gelir ve bir kopuşu yeni bir bağlantı izler.
+
+#### `a listen that stops before its connection is there leaves none open`
+Kimse için açılmayan soket kapatılır ve üzerinde hiçbir şey sorulmaz.
+
+#### `another listener on a path starts with what is there now, the first one hears nothing twice`
+Aynı yolda iki dinleyici, sonra ikisinin de duyduğu bir değişiklik.
+
+#### `a change that got lost comes although another path was asked for after it`
+`a` altındaki bir değişikliği kimse söylemez, sonra `b` dinlenir ve daha yeni revision'ı bilir: sonraki ping yine de `a`'nın durduğu yerden bir kez `realtime.sync` sorar.
+
+#### `a game that counts from the beginning again is heard again`
+Revision 90'dan 2'ye iner: her yol yeniden istenir ve küçük revision'lar sayılır.
+
+#### `a call on the connection a module leaves still gets its answer`
+Bir cevap, soket üzerinde bir yazma beklerken modülü HTTP'ye taşır: yazma cevabını orada alır, HTTP üzerinden gönderilmez ve ardından soket kapanır.
+
+#### `a write whose connection broke says that the server may have done it, a read doesn't`
+Soket ikisinin altında kapanır.
+
 #### `a ping that gets no answer starts over, a refusal doesn't`
 `sdk_disabled` (403) ile reddedilen bir ping soketi açık bırakır (bu bir cevaptır, sessizlik değil). (Başlık ayrıca cevap gelmemesinin bağlantıyı yeniden başlattığını da söyler; o yarısı burada test edilmez.)
 
@@ -449,6 +494,15 @@ Hata fırlatan bir dinleyiciyle `auth.onChange` ve `onAssigned`: giriş ve diğe
 
 #### `a stopped match leaves the line`
 `signal`'i iptal etmek `aborted` ile reddeder ve SDK `/api/rooms/cancel` adresine gönderir.
+
+#### `a wait in line stops while a call of it is on its way`
+Oda sorusu hiç cevap almaz: durdurma beklemeyi hemen bitirir ve sıradan çıkar.
+
+#### `a wait that is stopped before it asked for a place asks for none`
+`rooms.match` da `rooms.cancel` da gitmez.
+
+#### `a region that never answers doesn't hold the others up`
+Bir bölge asılı kalır, tek ping'in süresinden sonra diğeri seçilir.
 
 ### `test/timeline.test.mjs` — `Timeline`, `Room` saati ve ikili (binary) tel biçimi
 

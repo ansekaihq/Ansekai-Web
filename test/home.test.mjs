@@ -162,24 +162,36 @@ test("a server that says the game is elsewhere sends the call there once", async
   assert.deepEqual(calls, ["http://main.test/api/network/home", "http://main.test/api/players/login", "https://eu.main.test/api/players/login"]);
 });
 
-test("a home that stops answering is asked about again and the call goes to the new one", async () => {
+test("a home that stops answering is asked about again, a read goes to the new one at once and a write the next time", async () => {
   const servers = {
     "http://main.test": { "/api/network/home": { body: { home: "https://gone.main.test" } } },
     "https://gone.main.test": { "/api/players/login": login },
-    "https://tr.main.test": { "/api/players/login": login },
+    "https://tr.main.test": { "/api/players/login": login, "/api/players/me": { body: { player: login.body.player } } },
   };
   const { fetch, calls } = network(servers);
-  const storage = memoryStorage();
-  const ansekai = createClient({ url: "http://main.test", gameKey: "key", storage, fetch });
 
-  await ansekai.auth.login("hero@example.com", "secret pass");
-  delete servers["https://gone.main.test"];
-  servers["http://main.test"]["/api/network/home"] = { body: { home: "https://tr.main.test" } };
-  calls.length = 0;
+  for (const method of ["login", "me"]) {
+    const storage = memoryStorage();
+    const ansekai = createClient({ url: "http://main.test", gameKey: "key", storage, fetch });
+    const call = () => (method === "me" ? ansekai.auth.me() : ansekai.auth.login("hero@example.com", "secret pass"));
 
-  await ansekai.auth.login("hero@example.com", "secret pass");
-  assert.deepEqual(calls, ["https://gone.main.test/api/players/login", "http://main.test/api/network/home", "https://tr.main.test/api/players/login"]);
-  assert.equal(await storage.get(kept), note("http://main.test", "https://tr.main.test"));
+    servers["https://gone.main.test"] = { "/api/players/login": login };
+    servers["http://main.test"]["/api/network/home"] = { body: { home: "https://gone.main.test" } };
+    await ansekai.auth.login("hero@example.com", "secret pass");
+    delete servers["https://gone.main.test"];
+    servers["http://main.test"]["/api/network/home"] = { body: { home: "https://tr.main.test" } };
+    calls.length = 0;
+
+    // A browser doesn't say whether the write reached the server that went away
+    if (method === "login") {
+      await assert.rejects(call(), { code: "network_error", unsure: true });
+      assert.deepEqual(calls, ["https://gone.main.test/api/players/login", "http://main.test/api/network/home"]);
+    }
+
+    await call();
+    assert.deepEqual(calls, [`https://gone.main.test/api/players/${method}`, "http://main.test/api/network/home", `https://tr.main.test/api/players/${method}`]);
+    assert.equal(await storage.get(kept), note("http://main.test", "https://tr.main.test"));
+  }
 });
 
 test("a home that misses one call is kept while the address the game was given is down", async () => {

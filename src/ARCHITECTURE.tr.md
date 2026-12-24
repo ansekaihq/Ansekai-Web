@@ -55,6 +55,7 @@ Data.get -> Auth.call("data.get", params)
             fetch POST, yol routes'tan     (X-Ansekai-Key, Authorization başlıkları)
             421         -> moveHome (yalnızca origin'in ya da home'un), bir kez yeniden dene
             503 busy    -> retryAfter * rastgele(0.5..1.5) bekle, en çok 3 kez
+            cevap yok   -> yalnızca hiçbir şey değiştirmiyorsa ya da hiç gitmediyse yeni home'da yeniden, yoksa unsure ile AnsekaiError
             hata        -> AnsekaiError(code, status, retryAfter)
          <- Answer { body, protocol?, browser?, lane?, files? }
       follow(lane, ...)  -> arka planda daha iyi bir yol açabilir
@@ -129,12 +130,16 @@ Burada JavaScript tek thread'lidir, kilit yoktur. Eşzamanlılık promise'lerle 
 - `lane.moving` kilide benzeyen tek korumadır: bir şeride giden çağrılar süren taşımayı bekler ve ikinci taşıma başlamaz.
 - `Auth.restore` promise'ini saklar (`??=`) ve bir kez çalışır; `Auth.start` onu bekler, böylece eski kayıtlı oturum yeni oturumun üstüne yazamaz.
 - `locate` her options nesnesi için bir kez çalışır (`located` promise'i).
-- `Realtime.connect` aynı anda tek bağlanmaya izin verir (`connecting`); bekleyen bir yeniden deneme varsa `reconnect` bir şey yapmaz.
+- `Realtime.connect` aynı anda tek bağlanmaya izin verir (`connecting`); bekleyen bir yeniden deneme varsa `reconnect` bir şey yapmaz. `stop`, `round`'u artırır; ondan önce bir `await`'te bekleyen şey sonra hiçbir şey yapmaz.
+- Her giriş ve çıkış `Auth` içinde bir sıra alır, oturumdan eski bir cevap hiçbir şeyi değiştirmez.
+- Yerini başkasının aldığı bir bağlantı emekliye ayrılır, üzerindeki çağrılar cevaplarını alınca kapanır.
 - Zamanlayıcılar (realtime ping ve yeniden deneme, TCP/UDP soket zamanlayıcıları) Node'da `unref` edilmiştir. WebSocket veya WebTransport'un Node'u canlı tutup tutmadığı (unclear: çalışma zamanına bağlı); çıkmadan önce yine de `client.close()` çağır.
 
 ## 5. Nasıl bozulur ve nasıl toparlanır
 
-- Ağ hatası ya da zaman aşımı: `request` `network_error` veya `timeout` fırlatır (status 0). Status 0 hataları şeridi asla taşımaz. Bir home cevap vermezse origin'e yeniden sorulur ve çağrı bir kez yeni home'a gider; yenisi yoksa home kalır ve çağrı başarısız olur.
+- Ağ hatası ya da zaman aşımı: `request` `network_error` veya `timeout` fırlatır (status 0). Status 0 hataları şeridi asla taşımaz. Bir home cevap vermezse origin'e yeniden sorulur; bir okuma bir kez yeni home'a gider, bir yazma ise yalnızca kesinlikle gitmediyse. Yenisi yoksa home kalır ve çağrı başarısız olur.
+- Giden bir yazmaya cevap gelmezse: `unsure` ile `connection_lost` ya da `timeout`, SDK onu asla tekrarlamaz (neyin tekrarlanabileceği `errors.ts` içindeki `goesTwice`'tadır).
+- Bir çağrı bütün süresini beklerken hiçbir şey duymayan bağlantı gitmiş sayılır, şerit HTTP'ye döner.
 - Sunucu meşgul: 503 `busy` rastgele yayılımla 3 kez denenir; sonra `AnsekaiError("busy")`.
 - Yanlış sunucu: sayılan bir `home` içeren 421 oraya taşır ve bir kez yeniden dener.
 - Okunamayan bir mesaj tek başına atılır (`readMessage`); TCP ya da WebTransport'ta 16 MiB'ın üstünde bir uzunluk bağlantıyı bitirir. Oyunun hata fırlatan bir dinleyicisi bildirilir ve hiçbir şeyi durdurmaz (`tell`).
@@ -184,13 +189,14 @@ Testler `test/*.test.mjs` dosyalarıdır ve `npm test` ile çalışır (`tsc`, s
 
 | Dosya | Neyi kapsar |
 |---|---|
-| `auth.test.mjs` | giriş, kayıtlı ve süresi dolmuş oturumlar, busy yeniden denemeleri, zaman aşımı, hatalar, upgrade, yol ipuçları |
+| `auth.test.mjs` | giriş, kayıtlı ve süresi dolmuş oturumlar, geç gelen cevaplar, busy yeniden denemeleri, zaman aşımı, hatalar, upgrade, yol ipuçları |
 | `data.test.mjs` | Player Data, pluginler, modül başına istekler |
 | `cache.test.mjs` | cache katmanı, bitişler, eksik ve alınmış anahtarlar |
 | `content.test.mjs` | diller, ETag, çevrimdışı, uzaktan yapılandırma |
 | `files.test.mjs` | yükleme, indirme range'leri, bağlantılar, hatalar |
 | `home.test.mjs` | home araması, hatırlanan home, 421 taşıması, hangi adreslerin sayıldığı |
-| `link.test.mjs` | testin sunucusuna karşı TCP ve UDP: paketler bir kez sayılır, bozuk olanlar atılır |
+| `link.test.mjs` | testin sunucusuna karşı TCP ve UDP: paketler bir kez sayılır, bozuk olanlar atılır, biten ya da unutulan bağlantı bırakılır |
+| `lost.test.mjs` | cevabı hiç gelmeyen çağrılar ve dosyalar: neyin yeniden gittiği ve neyin gitmediği |
 | `realtime.test.mjs` | abonelik, iletim, yeniden bağlanma, ping, bağlantı taşımaları |
 | `browser.test.mjs` | tarayıcı yol seçimi: önce WebTransport sonra WebSocket, Node'un UDP'ye ulaşması |
 | `rooms.test.mjs` | mevcut oda, katılma, eşleştirme, iptal, `onAssigned` |

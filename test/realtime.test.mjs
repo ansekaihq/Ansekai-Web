@@ -14,6 +14,7 @@ class FakeSocket extends EventTarget {
   static answers = {};
   OPEN = 1;
   readyState = 1;
+  bufferedAmount = 0;
   sent = [];
 
   constructor(url) {
@@ -47,6 +48,13 @@ class FakeSocket extends EventTarget {
 
 const realSocket = globalThis.WebSocket;
 const wait = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Everything that waits for no time ran, for the tests that hold the clock
+async function settled() {
+  for (let turn = 0; turn < 10; turn++) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
 
 function client(fetch = async () => new Response("{}")) {
   return createClient({ url: "http://game.test", gameKey: "the key", storage: memoryStorage(), fetch: alone(fetch) });
@@ -162,22 +170,13 @@ test("a lost connection comes back, listens again and reports what was deleted",
 
   ansekai.realtime.subscribe("a", (change) => heard.push([change.path, change.value, change.deleted]));
 
-  for (let turn = 0; turn < 20; turn++) {
-    await Promise.resolve();
-  }
-
+  await settled();
   FakeSocket.all[0].close();
-
-  for (let turn = 0; turn < 20; turn++) {
-    await Promise.resolve();
-  }
+  await settled();
 
   assert.equal(ansekai.protocolOf("realtime"), "http");
   t.mock.timers.tick(1000);
-
-  for (let turn = 0; turn < 40; turn++) {
-    await Promise.resolve();
-  }
+  await settled();
 
   assert.equal(FakeSocket.all.length, 2);
   assert.deepEqual(heard, [
@@ -208,6 +207,171 @@ test("a ping shows a change that went missing", async (t) => {
   await wait();
 
   assert.deepEqual(heard, [7]);
+  ansekai.close();
+});
+
+test("a listen that stops and starts again at once hears every change and comes back after a cut", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+
+  const ansekai = client();
+  const heard = [];
+  const stop = ansekai.realtime.subscribe("a", (change) => heard.push(["first", change.value]));
+
+  // Like an effect of React in development, before the connection is there
+  stop();
+  ansekai.realtime.subscribe("a", (change) => heard.push(["second", change.value]));
+  await settled();
+
+  assert.equal(FakeSocket.all.filter((socket) => socket.readyState === 1).length, 1);
+  FakeSocket.all.at(-1).push({ path: "a/1", value: 7, revision: 5 });
+  assert.deepEqual(heard, [["second", 7]]);
+  assert.equal(ansekai.protocolOf("realtime"), "websocket");
+
+  FakeSocket.all.at(-1).close();
+  await settled();
+  t.mock.timers.tick(1000);
+  await settled();
+
+  assert.equal(ansekai.protocolOf("realtime"), "websocket");
+  FakeSocket.all.at(-1).push({ path: "a/1", value: 8, revision: 6 });
+  assert.deepEqual(heard.at(-1), ["second", 8]);
+  ansekai.close();
+});
+
+test("a listen that stops before its connection is there leaves none open", async () => {
+  const ansekai = client();
+
+  ansekai.realtime.subscribe("a", () => {})();
+  await wait();
+
+  assert.ok(FakeSocket.all.every((socket) => socket.readyState === 3));
+  assert.equal(ansekai.protocolOf("realtime"), "http");
+  assert.equal(FakeSocket.all.flatMap((socket) => socket.sent).length, 0);
+  ansekai.close();
+});
+
+test("another listener on a path starts with what is there now, the first one hears nothing twice", async () => {
+  FakeSocket.answers["realtime.subscribe"] = () => ({ status: 200, body: { entries: [node("a/1", 1, 2)], next: null, revision: 3 } });
+
+  const ansekai = client();
+  const heard = [];
+
+  ansekai.realtime.subscribe("a", (change) => heard.push(["first", change.value]));
+  await wait();
+  ansekai.realtime.subscribe("a", (change) => heard.push(["second", change.value]));
+  await wait();
+
+  assert.deepEqual(heard, [["first", 1], ["second", 1]]);
+  FakeSocket.all[0].push({ path: "a/1", value: 2, revision: 4 });
+  assert.deepEqual(heard.slice(2), [["first", 2], ["second", 2]]);
+  ansekai.close();
+});
+
+test("a change that got lost comes although another path was asked for after it", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+
+  let revision = 4;
+
+  FakeSocket.answers["realtime.subscribe"] = () => ({ status: 200, body: { entries: [], next: null, revision } });
+  FakeSocket.answers["realtime.ping"] = () => ({ status: 200, body: { revision } });
+  FakeSocket.answers["realtime.sync"] = (call) => {
+    assert.equal(call.params.since, 4);
+
+    return { status: 200, body: { revision, reset: false, changes: [{ path: "a/1", value: 7, deleted: false, revision: 5 }] } };
+  };
+
+  const ansekai = client();
+  const heard = [];
+
+  ansekai.realtime.subscribe("a", (change) => heard.push(change.value));
+  await wait();
+
+  // Nobody tells of the change at 5
+  revision = 5;
+  ansekai.realtime.subscribe("b", () => {});
+  await wait();
+  t.mock.timers.tick(20000);
+  await wait();
+  t.mock.timers.tick(20000);
+  await wait();
+
+  assert.deepEqual(heard, [7]);
+  assert.equal(FakeSocket.all[0].sent.filter((call) => call.method === "realtime.sync").length, 1);
+  ansekai.close();
+});
+
+test("a game that counts from the beginning again is heard again", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+
+  let revision = 90;
+
+  FakeSocket.answers["realtime.subscribe"] = () => ({ status: 200, body: { entries: [node("a/1", revision, revision)], next: null, revision } });
+  FakeSocket.answers["realtime.ping"] = () => ({ status: 200, body: { revision } });
+
+  const ansekai = client();
+  const heard = [];
+
+  ansekai.realtime.subscribe("a", (change) => heard.push(change.value));
+  await wait();
+  revision = 2;
+  t.mock.timers.tick(20000);
+  await wait();
+  FakeSocket.all[0].push({ path: "a/1", value: 3, revision: 3 });
+
+  assert.deepEqual(heard, [90, 2, 3]);
+  ansekai.close();
+});
+
+test("a call on the connection a module leaves still gets its answer", async () => {
+  FakeSocket.answers["data.get"] = () => ({ status: 200, body: { entry: { value: 1 } }, protocol: "http" });
+  FakeSocket.answers["data.increment"] = () => "silent";
+
+  const calls = [];
+  const ansekai = client(async (url) => {
+    const path = new URL(url).pathname;
+
+    calls.push(path);
+
+    return new Response(JSON.stringify(path === "/api/players/guest" ? { token: "t", player: { id: "1" } } : { entry: { value: 1 } }), { headers: path.startsWith("/api/data") ? { "X-Ansekai-Protocol": "websocket" } : {} });
+  });
+
+  await ansekai.auth.guest();
+  await ansekai.data.get("coins");
+  await wait();
+
+  const [socket] = FakeSocket.all;
+  const added = ansekai.data.increment("coins", 100);
+
+  await wait();
+  await ansekai.data.get("coins");
+  assert.equal(ansekai.protocolOf("data"), "http");
+  assert.equal(socket.readyState, 1);
+
+  const { id } = socket.sent.find((call) => call.method === "data.increment");
+
+  socket.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ id, reply: { status: 200, body: { entry: { value: 101 } } } }) }));
+  assert.equal((await added).value, 101);
+  await wait();
+  assert.equal(socket.readyState, 3);
+  assert.ok(!calls.includes("/api/data/increment"));
+  ansekai.close();
+});
+
+test("a write whose connection broke says that the server may have done it, a read doesn't", async () => {
+  FakeSocket.answers["data.increment"] = FakeSocket.answers["data.get"] = () => "silent";
+
+  const ansekai = client(async (url) => new Response(JSON.stringify(String(url).endsWith("/guest") ? { token: "t", player: { id: "1" } } : { entry: { value: 1 } }), { headers: String(url).includes("/data/") ? { "X-Ansekai-Protocol": "websocket" } : {} }));
+
+  await ansekai.auth.guest();
+  await ansekai.data.get("coins");
+  await wait();
+
+  const added = assert.rejects(ansekai.data.increment("coins"), { code: "connection_lost", unsure: true });
+  const read = assert.rejects(ansekai.data.get("coins"), { code: "network_error", unsure: false });
+
+  await wait();
+  FakeSocket.all[0].close();
+  await Promise.all([added, read]);
   ansekai.close();
 });
 

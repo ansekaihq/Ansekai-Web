@@ -1,6 +1,6 @@
 import type { Auth } from "./auth.js";
 import { AnsekaiError } from "./errors.js";
-import { browserModes, locate, moveHome, type HttpOptions } from "./http.js";
+import { browserModes, fetchFailed, locate, moveHome, type HttpOptions } from "./http.js";
 import { fileError, type Connection, type FileHead, type FileReply, type Protocol, type Transport } from "./transport.js";
 import { openModules, webTransportAvailable } from "./webtransport.js";
 import { moveFile } from "./websocket.js";
@@ -167,7 +167,8 @@ export class Storage {
       try {
         reply = await attempt();
       } catch (error) {
-        if (error instanceof AnsekaiError && (error.code === "aborted" || error.status !== 0)) {
+        // An upload that left whole may be a file already, going another way would make a second one
+        if (error instanceof AnsekaiError && (error.code === "aborted" || error.code === "read_failed" || error.status !== 0 || error.unsure)) {
           throw error;
         }
 
@@ -188,19 +189,31 @@ export class Storage {
 
   // A session of WebTransport for files alone, when storage is on another connection, one that broke is opened again next time
   private session(): Promise<Transport> {
-    this.files ??= openModules(this.http, "storage").then(
+    if (this.files) {
+      return this.files;
+    }
+
+    // One that ended says nothing about the one opened after it
+    const forget = () => {
+      if (this.files === files) {
+        this.files = null;
+      }
+    };
+    const files = openModules(this.http, "storage").then(
       (transport) => {
-        transport.listen?.({ push: () => {}, lost: () => (this.files = null) });
+        transport.listen?.({ push: () => {}, lost: forget });
         return transport;
       },
       (error: unknown) => {
-        this.files = null;
+        forget();
         this.noWebTransport = true;
         throw error;
       },
     );
 
-    return this.files;
+    this.files = files;
+
+    return files;
   }
 
   // Close the session of files
@@ -260,7 +273,7 @@ export class Storage {
     try {
       response = await this.http.fetch(`${server}${path}`, init);
     } catch (error) {
-      throw new AnsekaiError(error instanceof DOMException && error.name === "AbortError" ? "aborted" : "network_error");
+      throw error instanceof DOMException && error.name === "AbortError" ? new AnsekaiError("aborted") : fetchFailed(error, init.method === "GET");
     }
 
     // The bytes went over HTTP, the answer still says where the module and its files want to be next time

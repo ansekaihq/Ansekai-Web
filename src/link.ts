@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, type CipherGCMTypes } from "node:cryp
 import { createSocket, type Socket as UdpSocket } from "node:dgram";
 import { connect, type Socket as TcpSocket } from "node:net";
 
-import { AnsekaiError } from "./errors.js";
+import { AnsekaiError, unanswered } from "./errors.js";
 import { request, type HttpOptions } from "./http.js";
 import { readMessage } from "./listeners.js";
 import { maxMessage, toAnswer, type Answer, type Call, type LiveEvents, type Transport } from "./transport.js";
@@ -23,6 +23,7 @@ const requestKind = 1;
 const responseKind = 2;
 const pushKind = 3;
 const resendMs = 250;
+const forgottenMs = 4 * 60 * 1000; // The server forgets a session that stayed quiet for five minutes
 const packetWindow = 64n; // How far behind the newest packet one that comes late still counts
 
 const ciphers: Record<string, { name: string; keySize: number }> = {
@@ -33,6 +34,7 @@ const ciphers: Record<string, { name: string; keySize: number }> = {
 };
 
 type Pending = {
+  method: string;
   resolve: (answer: Answer) => void;
   raw?: (bytes: Uint8Array) => void; // A packet of the binary format of rooms, its answer stays bytes
   reject: (error: Error) => void;
@@ -138,7 +140,11 @@ abstract class LinkTransport implements Transport {
   protected readonly pending = new Map<number, Pending>();
   private readonly timeoutMs: number;
   protected events: LiveEvents | null = null;
+  protected closed = false;
   private nextId = 1;
+  private usedAt = Date.now(); // On the clock of the wall, it goes on while a device sleeps
+  private heardAt = Date.now();
+  private left: (() => void) | null = null;
 
   constructor(session: Session, timeoutMs: number) {
     this.sealer = new Sealer(session);
@@ -158,17 +164,38 @@ abstract class LinkTransport implements Transport {
   send(call: Call): Promise<Answer> {
     const text = JSON.stringify({ method: call.method, params: call.params ?? {}, token: call.token });
 
-    return new Promise((resolve, reject) => this.request(text, { resolve, reject }));
+    return new Promise((resolve, reject) => this.request(text, { method: call.method, resolve, reject }));
   }
 
   // A packet of the binary format of rooms, the answer comes back as bytes
   sendBytes(data: Uint8Array): Promise<Uint8Array> {
-    return new Promise((resolve, reject) => this.request(data, { resolve: () => {}, raw: resolve, reject }));
+    return new Promise((resolve, reject) => this.request(data, { method: "room.say", resolve: () => {}, raw: resolve, reject }));
+  }
+
+  stale(): boolean {
+    return this.closed || Date.now() - this.usedAt > forgottenMs;
   }
 
   private request(data: string | Uint8Array, entry: Omit<Pending, "timer" | "resend">) {
+    if (this.closed) {
+      entry.reject(new AnsekaiError("network_error"));
+      return;
+    }
+
     const id = this.nextId++;
-    const pending: Pending = { ...entry, timer: setTimeout(() => this.settle(id, () => entry.reject(new AnsekaiError("timeout"))), this.timeoutMs) };
+    const began = Date.now();
+    const timer = setTimeout(() => {
+      this.settle(id, () => entry.reject(unanswered("timeout", entry.method)));
+
+      // Nothing at all was heard meanwhile: a router or the server forgot this link
+      if (this.heardAt <= began) {
+        this.events?.lost();
+        this.retire();
+      }
+    }, this.timeoutMs);
+    const pending: Pending = { ...entry, timer };
+
+    this.usedAt = began;
 
     if (this.resends) {
       pending.resend = setInterval(() => this.write(this.sealer.seal(id, data)), resendMs);
@@ -188,6 +215,9 @@ abstract class LinkTransport implements Transport {
     if (!message) {
       return;
     }
+
+    this.heardAt = Date.now();
+    this.usedAt = this.heardAt;
 
     // JSON starts with a brace, the binary format of rooms with a byte from 0x80
     if (message.kind === pushKind) {
@@ -235,14 +265,35 @@ abstract class LinkTransport implements Transport {
     clearInterval(entry.resend);
     this.pending.delete(id);
     finish();
+    this.done();
+  }
+
+  private done() {
+    if (this.pending.size === 0) {
+      this.left?.();
+      this.left = null;
+    }
+  }
+
+  // The link ended, the server may have run the calls that wait
+  protected ended() {
+    this.closed = true;
+
+    for (const [id, entry] of [...this.pending]) {
+      this.settle(id, () => entry.reject(unanswered("network_error", entry.method)));
+    }
+  }
+
+  retire() {
+    this.left = () => this.close();
+    this.done();
   }
 
   close() {
-    for (const [id, entry] of this.pending) {
-      this.settle(id, () => entry.reject(new AnsekaiError("network_error")));
+    if (!this.closed) {
+      this.ended();
+      this.shut();
     }
-
-    this.shut();
   }
 }
 
@@ -287,7 +338,10 @@ class TcpTransport extends LinkTransport {
     // No encoding is set on the socket, so its data is always a Buffer
     this.socket.on("data", (data) => this.gather(data as Buffer));
     this.socket.on("error", () => {});
-    this.socket.on("close", () => this.events?.lost());
+    this.socket.on("close", () => {
+      this.ended();
+      this.events?.lost();
+    });
     this.socket.unref();
   }
 

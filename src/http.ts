@@ -1,4 +1,4 @@
-import { AnsekaiError } from "./errors.js";
+import { AnsekaiError, goesTwice } from "./errors.js";
 import type { SessionStorage } from "./storage.js";
 import type { LiveProtocol, Protocol } from "./transport.js";
 
@@ -145,8 +145,22 @@ const maxBusyTries = 3;
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// What Node says about a connection that never opened, a browser tells no reason
+const neverOpened = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "UND_ERR_CONNECT_TIMEOUT"]);
+
+// Why a fetch failed, unsure when the server may have run what it carried
+export function fetchFailed(error: unknown, repeatable: boolean): AnsekaiError {
+  const reason = (error as { cause?: { code?: string } } | null)?.cause?.code;
+  const failure = new AnsekaiError(error instanceof DOMException && error.name === "TimeoutError" ? "timeout" : reason && !neverOpened.has(reason) && !repeatable ? "connection_lost" : "network_error");
+
+  failure.unsure = !repeatable && !(reason && neverOpened.has(reason));
+
+  return failure;
+}
+
 type RequestOptions = {
   method: "GET" | "POST";
+  name?: string; // The method of a module it carries, like data.set
   token?: string | undefined;
   body?: unknown;
 };
@@ -196,11 +210,14 @@ export async function request<Result>(
       signal: AbortSignal.timeout(options.timeoutMs),
     });
   } catch (error) {
-    if (!retried && (await askAgain(options, server))) {
+    const failure = fetchFailed(error, call.method === "GET" || goesTwice(call.name ?? ""));
+
+    // The next calls go where the game lives now, this one only when the silent server can't have run it
+    if (!retried && (await askAgain(options, server)) && !failure.unsure) {
       return request(options, path, call, onProtocol, onLane, onFiles, true, busyTries);
     }
 
-    throw new AnsekaiError(error instanceof DOMException && error.name === "TimeoutError" ? "timeout" : "network_error");
+    throw failure;
   }
 
   const protocol = response.headers.get("X-Ansekai-Protocol");

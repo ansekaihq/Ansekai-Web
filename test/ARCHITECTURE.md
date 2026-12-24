@@ -16,7 +16,7 @@ Read [../guide/en/web-tests/README.md](../guide/en/web-tests/README.md) first fo
    +-- live.test.mjs, move.mjs: real server (env variables / argv)
 ```
 
-- **test/** holds one file per SDK area: `auth`, `browser`, `cache`, `content`, `data`, `files`, `home`, `link`, `live`, `realtime`, `rooms`, `timeline`, `websocket`, `webtransport`, plus the by-hand script `move.mjs`.
+- **test/** holds one file per SDK area: `auth`, `browser`, `cache`, `content`, `data`, `files`, `home`, `link`, `live`, `lost`, `realtime`, `rooms`, `timeline`, `websocket`, `webtransport`, plus the by-hand script `move.mjs`.
 - **examples/** holds three small sites. Each has a `serve.mjs` that serves only `examples/` and `dist/`, and an `app.js` that imports `/dist/index.js`. They also carry Luau files (`mine.luau`, `arena.luau`, `profile.luau`, `isles.luau`) that you paste into the Panel; those run on the server.
 - The only link between tests and the SDK is the compiled `dist/` folder. `tsconfig.json` compiles `src` into `dist`.
 
@@ -97,6 +97,7 @@ Everything is single-threaded JavaScript on one event loop. There are no locks. 
 | `files.test.mjs` | storage module |
 | `home.test.mjs` | home server lookup, which addresses count |
 | `link.test.mjs` | TCP and UDP links against a small server of the test on 127.0.0.1 |
+| `lost.test.mjs` | calls and files whose answer never comes: a raw server and a socket that takes a file and closes |
 | `realtime.test.mjs` | realtime over `FakeSocket` |
 | `rooms.test.mjs` | rooms, matching, addresses of rooms and probes, listeners that throw |
 | `timeline.test.mjs` | `Timeline`, `Room` clock, binary wire format, broken packets |

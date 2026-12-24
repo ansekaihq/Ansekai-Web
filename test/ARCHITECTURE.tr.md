@@ -16,7 +16,7 @@ Kelimeler için önce [../guide/tr/web-tests/README.md](../guide/tr/web-tests/RE
    +-- live.test.mjs, move.mjs: gerçek sunucu (ortam değişkenleri / argv)
 ```
 
-- **test/**: SDK'nın her alanı için bir dosya: `auth`, `browser`, `cache`, `content`, `data`, `files`, `home`, `link`, `live`, `realtime`, `rooms`, `timeline`, `websocket`, `webtransport`, bir de elle çalışan `move.mjs`.
+- **test/**: SDK'nın her alanı için bir dosya: `auth`, `browser`, `cache`, `content`, `data`, `files`, `home`, `link`, `live`, `lost`, `realtime`, `rooms`, `timeline`, `websocket`, `webtransport`, bir de elle çalışan `move.mjs`.
 - **examples/**: üç küçük site. Her birinde sadece `examples/` ve `dist/` klasörlerini sunan bir `serve.mjs` ve `/dist/index.js` import eden bir `app.js` var. Ayrıca Panel'e yapıştırdığın Luau dosyaları var (`mine.luau`, `arena.luau`, `profile.luau`, `isles.luau`); bunlar sunucuda çalışır.
 - Testlerle SDK arasındaki tek bağ derlenmiş `dist/` klasörüdür. `tsconfig.json`, `src`'yi `dist`'e derler.
 
@@ -97,6 +97,7 @@ Her şey tek event loop üzerinde tek thread'li JavaScript'tir. Kilit yok. Sıra
 | `files.test.mjs` | storage modülü |
 | `home.test.mjs` | home sunucusu araması, hangi adreslerin sayıldığı |
 | `link.test.mjs` | testin 127.0.0.1'deki küçük sunucusuna karşı TCP ve UDP linkleri |
+| `lost.test.mjs` | cevabı hiç gelmeyen çağrılar ve dosyalar: ham bir sunucu ve bir dosyayı alıp kapanan bir soket |
 | `realtime.test.mjs` | `FakeSocket` üzerinde realtime |
 | `rooms.test.mjs` | rooms, eşleştirme, oda ve probe adresleri, hata fırlatan dinleyiciler |
 | `timeline.test.mjs` | `Timeline`, `Room` saati, ikili tel biçimi, bozuk paketler |

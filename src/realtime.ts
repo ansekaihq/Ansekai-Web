@@ -26,6 +26,9 @@ type Page = { entries: RealtimeNode[]; next: string | null };
 type Snapshot = Page & { revision: number };
 type Missed = { revision: number; reset: boolean; changes: RealtimeChange[] };
 
+// What the game hears a path with. Each one knows for itself what it heard of every path, a change can come twice and another listener starts with what is there now
+type Watch = { listener: Listener; seen: Map<string, { revision: number; deleted: boolean }> };
+
 const module = "realtime";
 const pingMs = 20000;
 const udpPingMs = 5000; // A lost change has no other way to show up, and a router forgets a quiet road
@@ -41,9 +44,9 @@ function covers(watched: string, path: string) {
 export class Realtime {
   private readonly connection: Connection;
   private readonly auth: Auth;
-  private readonly watches = new Map<string, Set<Listener>>();
-  private readonly seen = new Map<string, number>(); // Revision of every path, a change can come twice
-  private revision = 0;
+  private readonly watches = new Map<string, Set<Watch>>();
+  private readonly known = new Map<string, number>(); // The revision up to which nothing of a watched path is missing, each path has its own
+  private round = 0; // Goes up when everything stops, what was asked before says nothing about what is heard after
   private pinger: ReturnType<typeof setInterval> | null = null;
   private retry: ReturnType<typeof setTimeout> | null = null;
   private retryMs = firstRetryMs;
@@ -101,19 +104,20 @@ export class Realtime {
 
   // Hear what is there now and every change at and under a path, the result stops it
   subscribe<Value = unknown>(path: string, listener: (change: RealtimeChange<Value>) => void): () => void {
-    const listeners = this.watches.get(path) ?? new Set<Listener>();
-    const added = listener as Listener;
+    const watches = this.watches.get(path) ?? new Set<Watch>();
+    const added: Watch = { listener: listener as Listener, seen: new Map() };
 
-    listeners.add(added);
-    this.watches.set(path, listeners);
+    watches.add(added);
+    this.watches.set(path, watches);
 
     void this.start(path);
 
     return () => {
-      listeners.delete(added);
+      watches.delete(added);
 
-      if (listeners.size === 0 && this.watches.get(path) === listeners) {
+      if (watches.size === 0 && this.watches.get(path) === watches) {
         this.watches.delete(path);
+        this.known.delete(path);
         this.forget(path);
       }
     };
@@ -122,31 +126,45 @@ export class Realtime {
   // Stop everything, the connection goes with it
   close() {
     this.watches.clear();
-    this.seen.clear();
     this.stop();
   }
 
   private async start(path: string) {
+    const { round } = this;
+
     try {
       await this.connect();
-      await this.watch(path);
+      await this.watch(path, round);
     } catch {
-      this.reconnect();
+      if (round === this.round) {
+        this.reconnect();
+      }
     }
   }
 
   private connect(): Promise<void> {
-    this.connecting ??= this.connection
+    if (this.connecting) {
+      return this.connecting;
+    }
+
+    const { round } = this;
+    const connecting = this.connection
       .live(module, this.listener)
       .then(() => {
-        this.retryMs = firstRetryMs;
-        this.startPing();
+        if (round === this.round) {
+          this.retryMs = firstRetryMs;
+          this.startPing();
+        }
       })
       .finally(() => {
-        this.connecting = null;
+        if (this.connecting === connecting) {
+          this.connecting = null;
+        }
       });
 
-    return this.connecting;
+    this.connecting = connecting;
+
+    return connecting;
   }
 
   private startPing() {
@@ -162,22 +180,47 @@ export class Realtime {
 
   // Keeps the player status fresh on the server, and shows changes that a lost packet took away
   private async ping() {
-    try {
-      const answer = (await this.auth.call("realtime.ping", {}, false)) as { revision: number };
+    const { round } = this;
+    const known = [...this.known.values()];
 
-      if (answer.revision !== this.revision) {
-        await this.catchUp();
+    try {
+      const { revision } = (await this.auth.call("realtime.ping", {}, false)) as { revision: number };
+
+      if (round !== this.round) {
+        return;
+      }
+
+      // A game that started again counts from the beginning, what was heard before says nothing about it
+      if (known.some((heard) => heard > revision)) {
+        for (const watch of [...this.watches.values()].flatMap((watches) => [...watches])) {
+          watch.seen.clear();
+        }
+
+        await this.refresh();
+        return;
+      }
+
+      // A path that was asked for later knows more than an older one may have missed, the oldest counts
+      const oldest = Math.min(revision, ...known);
+
+      if (oldest !== revision) {
+        await this.catchUp(oldest);
       }
     } catch (error) {
       // A refusal comes from a server that works, only silence means that the road is gone
-      if (error instanceof AnsekaiError && (error.code === "timeout" || error.code === "network_error")) {
+      if (round === this.round && error instanceof AnsekaiError && (error.code === "timeout" || error.code === "network_error")) {
         this.connection.drop(module);
       }
     }
   }
 
-  private async catchUp() {
-    const missed = (await this.auth.call("realtime.sync", { since: this.revision }, false)) as Missed;
+  private async catchUp(since: number) {
+    const { round } = this;
+    const missed = (await this.auth.call("realtime.sync", { since }, false)) as Missed;
+
+    if (round !== this.round) {
+      return;
+    }
 
     if (missed.reset) {
       await this.refresh();
@@ -188,22 +231,37 @@ export class Realtime {
       this.deliver(change);
     }
 
-    this.revision = missed.revision;
+    for (const [path, heard] of this.known) {
+      this.known.set(path, Math.max(heard, missed.revision));
+    }
   }
 
   // Tell the server every listen again and show what changed in between
   private async refresh() {
-    for (const path of this.watches.keys()) {
-      await this.watch(path);
+    const { round } = this;
+
+    for (const path of [...this.watches.keys()]) {
+      await this.watch(path, round);
     }
   }
 
-  private async watch(path: string) {
+  private async watch(path: string, round: number) {
+    const over = () => round !== this.round || !this.watches.has(path);
+
+    // The game stopped it before the connection was there
+    if (over()) {
+      return;
+    }
+
     let page = (await this.auth.call("realtime.subscribe", { path }, false)) as Snapshot;
     const { revision } = page;
     const present = new Set<string>();
 
     for (;;) {
+      if (over()) {
+        return;
+      }
+
       for (const node of page.entries) {
         present.add(node.path);
         this.deliver({ path: node.path, value: node.value, deleted: false, revision: node.version });
@@ -216,33 +274,38 @@ export class Realtime {
       page = { ...(await this.list(path, { after: page.next })), revision };
     }
 
-    // What this client knew and the server doesn't have anymore was deleted while it was away
-    for (const known of [...this.seen.keys()]) {
-      if (covers(path, known) && !present.has(known)) {
-        this.deliver({ path: known, value: null, deleted: true, revision });
+    // What a listener knew and the server doesn't have anymore was deleted while it was away
+    const gone = new Set<string>();
+
+    for (const watch of [...this.watches.values()].flatMap((watches) => [...watches])) {
+      for (const [known, seen] of watch.seen) {
+        if (!seen.deleted && covers(path, known) && !present.has(known)) {
+          gone.add(known);
+        }
       }
     }
 
-    this.revision = Math.max(this.revision, revision);
+    for (const known of gone) {
+      this.deliver({ path: known, value: null, deleted: true, revision });
+    }
+
+    this.known.set(path, revision);
   }
 
   private deliver(change: RealtimeChange) {
-    if ((this.seen.get(change.path) ?? 0) >= change.revision) {
-      return;
-    }
-
-    this.seen.set(change.path, change.revision);
-
-    for (const [path, listeners] of this.watches) {
-      if (covers(path, change.path)) {
-        tell([...listeners], change);
+    for (const [path, watches] of [...this.watches]) {
+      for (const watch of covers(path, change.path) ? [...watches] : []) {
+        // A listener that stopped while another one heard this hears nothing more
+        if (watches.has(watch) && (watch.seen.get(change.path)?.revision ?? 0) < change.revision) {
+          watch.seen.set(change.path, { revision: change.revision, deleted: change.deleted });
+          tell([watch.listener], change);
+        }
       }
     }
   }
 
   private forget(path: string) {
     if (this.watches.size === 0) {
-      this.seen.clear();
       this.stop();
       return;
     }
@@ -251,6 +314,10 @@ export class Realtime {
   }
 
   private stop() {
+    this.round++;
+    this.connecting = null;
+    this.known.clear();
+
     if (this.pinger) {
       clearInterval(this.pinger);
       this.pinger = null;
@@ -275,11 +342,17 @@ export class Realtime {
     this.retryMs = Math.min(this.retryMs * 2, lastRetryMs);
 
     this.retry = setTimeout(() => {
+      const { round } = this;
+
       this.retry = null;
 
       void this.connect()
-        .then(() => this.refresh())
-        .catch(() => this.reconnect());
+        .then(() => (round === this.round ? this.refresh() : undefined))
+        .catch(() => {
+          if (round === this.round) {
+            this.reconnect();
+          }
+        });
     }, wait);
 
     (this.retry as { unref?: () => void }).unref?.();

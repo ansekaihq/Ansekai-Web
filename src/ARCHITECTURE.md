@@ -55,6 +55,7 @@ Data.get -> Auth.call("data.get", params)
             fetch POST path from routes    (headers X-Ansekai-Key, Authorization)
             421         -> moveHome (only of the origin or the home), retry once
             503 busy    -> wait retryAfter * random(0.5..1.5), up to 3 times
+            no answer   -> again at a new home only when it changes nothing or never left, else AnsekaiError with unsure
             error       -> AnsekaiError(code, status, retryAfter)
          <- Answer { body, protocol?, browser?, lane?, files? }
       follow(lane, ...)  -> maybe open a better road in the background
@@ -129,12 +130,16 @@ JavaScript is single threaded here, so there are no locks. Concurrency is by pro
 - `lane.moving` is the only "lock-like" guard: calls to a lane wait for a running move, and a second move is not started.
 - `Auth.restore` caches its promise (`??=`) so it runs once; `Auth.start` awaits it so an old saved session cannot overwrite a new one.
 - `locate` runs once per options object (`located` promise).
-- `Realtime.connect` allows one connect at a time (`connecting`); `reconnect` does nothing if a retry is waiting.
+- `Realtime.connect` allows one connect at a time (`connecting`); `reconnect` does nothing if a retry is waiting. `stop` raises `round`, what waited on an `await` before it does nothing after.
+- Every sign in and sign out takes a turn in `Auth`, an answer older than the session changes nothing.
+- A connection another one took over from is retired, it closes when the calls on it have their answers.
 - Timers (realtime ping and retry, TCP/UDP socket timers) are `unref`ed in Node. Whether WebSocket or WebTransport keep Node alive is (unclear: depends on the runtime); call `client.close()` before exit.
 
 ## 5. How it fails and recovers
 
-- Network failure or timeout: `request` throws `network_error` or `timeout` (status 0). Status 0 errors never move a lane. When a home does not answer, the origin is asked again and the call goes to the new home once; without a new one the home stays and the call fails.
+- Network failure or timeout: `request` throws `network_error` or `timeout` (status 0). Status 0 errors never move a lane. When a home does not answer, the origin is asked again; a read goes to the new home once, a write only when it surely never left. Without a new one the home stays and the call fails.
+- No answer to a write that left: `connection_lost` or `timeout` with `unsure`, it is never repeated by the SDK (`goesTwice` in `errors.ts` lists what may be).
+- A connection that heard nothing while a call waited its whole time counts as gone, the lane goes back to HTTP.
 - Server busy: 503 `busy` retried 3 times with random spread; after that `AnsekaiError("busy")`.
 - Wrong server: 421 with a `home` that counts moves there and retries once.
 - A message that can not be read is dropped alone (`readMessage`); a length above 16 MiB on TCP or WebTransport ends the connection. A listener of the game that throws is reported and stops nothing (`tell`).
@@ -184,13 +189,14 @@ Tests are `test/*.test.mjs`, run by `npm test` (`tsc` then `node --test`). They 
 
 | File | What it covers |
 |---|---|
-| `auth.test.mjs` | login, saved and expired sessions, busy retries, timeout, errors, upgrade, road hints |
+| `auth.test.mjs` | login, saved and expired sessions, answers that come late, busy retries, timeout, errors, upgrade, road hints |
 | `data.test.mjs` | Player Data, plugins, per-module wishes |
 | `cache.test.mjs` | cache tier, ends, missing and taken keys |
 | `content.test.mjs` | languages, ETag, offline, remote config |
 | `files.test.mjs` | upload, download ranges, links, errors |
 | `home.test.mjs` | home lookup, remembered home, 421 move, which addresses count |
-| `link.test.mjs` | TCP and UDP against a server of the test: packets count once, broken ones are dropped |
+| `link.test.mjs` | TCP and UDP against a server of the test: packets count once, broken ones are dropped, a link that ended or was forgotten is left |
+| `lost.test.mjs` | calls and files whose answer never comes: what goes again and what doesn't |
 | `realtime.test.mjs` | subscribe, delivery, reconnect, ping, moves of the connection |
 | `browser.test.mjs` | browser road choice: WebTransport then WebSocket, Node reaching UDP |
 | `rooms.test.mjs` | current room, join, match, cancel, `onAssigned`, addresses of rooms and probes |

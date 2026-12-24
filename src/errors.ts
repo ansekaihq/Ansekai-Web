@@ -52,10 +52,11 @@ const messages: Record<string, string> = {
   link_expired: "This link is over or it was changed.",
   invalid_range: "This range is outside of the file.",
   storage_failed: "The server couldn't reach its disk, try again.",
-  aborted: "The transfer was stopped.",
+  aborted: "This was stopped before it ended.",
   wrong_home: "This game lives on another server, and this client can't go there.",
   invalid_url: "The server named an address this client doesn't go to.",
   network_error: "Can't reach the server.",
+  connection_lost: "The connection broke before the answer came, the server may have done this.",
   timeout: "The server took too long to answer.",
 };
 
@@ -67,6 +68,7 @@ export class AnsekaiError extends Error {
   protocol?: Protocol; // The connection that the module wants, a refused call can say this too
   browser?: LiveProtocol[]; // What a browser takes for the TCP or UDP of the module, in order
   lane?: string; // The call has a road of its own, a refused call can say this too
+  unsure = false; // No answer came and the server may have run the call: read what is there before you send it again
 
   constructor(code: string, status = 0, retryAfter = 0) {
     super(messages[code] ?? `The server said ${code}.`);
@@ -76,4 +78,40 @@ export class AnsekaiError extends Error {
     this.status = status;
     this.retryAfter = retryAfter;
   }
+}
+
+// Calls that change nothing, or nothing more the second time: they go again when their answer gets lost
+const twice = new Set([
+  "auth.me",
+  "data.get",
+  "data.list",
+  "realtime.get",
+  "realtime.list",
+  "realtime.sync",
+  "realtime.subscribe",
+  "realtime.unsubscribe",
+  "realtime.ping",
+  "storage.info",
+  "storage.list",
+  "storage.url",
+  "cache.get",
+  "rooms.current",
+  "rooms.list",
+  "rooms.regions",
+  "rooms.join",
+  "rooms.cancel",
+]);
+
+export function goesTwice(method: string): boolean {
+  return twice.has(method);
+}
+
+// The error of a call that got no answer: left says whether it went out whole, only then the server may have run it
+export function unanswered(code: "timeout" | "network_error", method: string, left = true): AnsekaiError {
+  const unsure = left && !goesTwice(method);
+  const error = new AnsekaiError(unsure && code === "network_error" ? "connection_lost" : code);
+
+  error.unsure = unsure;
+
+  return error;
 }

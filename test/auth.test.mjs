@@ -291,3 +291,92 @@ test("an upgrade needs a player", async () => {
   await assert.rejects(ansekai.auth.upgrade("hero@example.com", "secret pass"), { code: "not_signed_in" });
   assert.equal(server.calls.length, 0);
 });
+
+// Every answer waits until the test lets it go
+function held() {
+  const waiting = [];
+  const fetch = (url, init) => new Promise((resolve) => waiting.push({ path: new URL(url).pathname, token: init.headers.Authorization, answer: (body, status = 200) => resolve(new Response(JSON.stringify(body), { status })) }));
+  const next = async (path) => {
+    for (;;) {
+      const index = waiting.findIndex((call) => call.path === path);
+
+      if (index >= 0) {
+        return waiting.splice(index, 1)[0];
+      }
+
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
+
+  return { ansekai: createClient({ url: "http://game.test/", gameKey: "key", storage: memoryStorage(), fetch: alone(fetch) }), next };
+}
+
+async function guest({ ansekai, next }, token) {
+  const made = ansekai.auth.guest();
+
+  (await next("/api/players/guest")).answer({ token, player: { id: token, email: null, guest: true } });
+
+  return made;
+}
+
+test("an error that comes late from the session before leaves the new one alone", async () => {
+  for (const late of ["me", "data"]) {
+    const server = held();
+    const { ansekai, next } = server;
+
+    await guest(server, "old");
+
+    const call = (late === "me" ? ansekai.auth.me() : ansekai.data.get("coins")).then(
+      () => "answered",
+      (error) => error.code,
+    );
+    const asked = await next(late === "me" ? "/api/players/me" : "/api/data/get");
+
+    const out = ansekai.auth.logout();
+
+    (await next("/api/players/logout")).answer({});
+    await out;
+    await guest(server, "new");
+
+    assert.equal(asked.token, "Bearer old");
+    asked.answer({ error: "token_expired" }, 401);
+    assert.equal(await call, "token_expired");
+    assert.equal(ansekai.auth.currentPlayer.id, "new");
+    assert.equal(await ansekai.auth.token(), "new");
+  }
+});
+
+test("a sign in that a sign out or a newer one overtook signs nobody in", async () => {
+  const server = held();
+  const { ansekai, next } = server;
+  const late = ansekai.auth.guest();
+  const asked = await next("/api/players/guest");
+
+  await ansekai.auth.logout();
+  asked.answer({ token: "late", player: { id: "late" } });
+  await assert.rejects(late, { code: "aborted" });
+  assert.equal(ansekai.auth.currentPlayer, null);
+
+  const older = ansekai.auth.guest();
+  const first = await next("/api/players/guest");
+
+  await guest(server, "newer");
+  first.answer({ token: "older", player: { id: "older" } });
+  await assert.rejects(older, { code: "aborted" });
+  assert.equal(await ansekai.auth.token(), "newer");
+});
+
+test("an upgrade that ends late doesn't rename the player who is here now", async () => {
+  const server = held();
+  const { ansekai, next } = server;
+
+  await guest(server, "old");
+
+  const upgraded = ansekai.auth.upgrade("hero@example.com", "secret pass");
+  const asked = await next("/api/players/upgrade");
+
+  await guest(server, "new");
+  asked.answer({ player: { id: "old", email: "hero@example.com", guest: false } });
+  assert.equal((await upgraded).id, "old");
+  assert.equal(ansekai.auth.currentPlayer.id, "new");
+});
