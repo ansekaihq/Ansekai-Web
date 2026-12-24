@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.1
 
 - Security: a home, a room on another server and a region to ping only count at an `http` or `https` address without a user in it, and only at `https` when the game was given an `https` address. Joining a room at another address throws `invalid_url`, a home the client can't go to `wrong_home`.
 - Security: every start asks the address the game was given where the game lives and what it says replaces the remembered home, which is only used while that address doesn't answer. The note is kept with the address it belongs to, as `ansekai.<gameKey>.home`. Only the address the game was given and the home itself can move a game, the server of a room can't.

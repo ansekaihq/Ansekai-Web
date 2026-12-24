@@ -36,7 +36,7 @@ client.rooms.join(id)  -> ticket -> link (Node) | WebTransport | WebSocket -> Ro
 
 ### `package.json` — npm paketi açıklaması
 
-Ad `@ansekai/web`, sürüm `1.3.0`, MIT lisansı, `"type": "module"` (yalnızca ES modülleri). `main`/`types`/`exports["."]` alanları `dist/index.js` ve `dist/index.d.ts` dosyalarına işaret eder. `browser` alanı `./dist/link.js` dosyasını `./dist/link-browser.js` ile değiştirir; böylece paketleyiciler (bundler) bir tarayıcı paketine hiçbir zaman `node:` modülleri çekmez. `sideEffects: false`, paketleyicilerin kullanılmayan kodu atmasına izin verir. `files: ["dist"]` yalnızca derleme çıktısının yayımlandığı anlamına gelir. `engines.node >= 22`. `jsdelivr` ve `unpkg` alanları `dist/index.js` dosyasına işaret eder; böylece CDN'ler aynı dosyayı sunar. `publishConfig.access` `public`'tir. Geliştirme bağımlılıkları: `@types/node` ve `typescript`.
+Ad `@ansekai/web`, sürüm `1.3.1`, MIT lisansı, `"type": "module"` (yalnızca ES modülleri). `main`/`types`/`exports["."]` alanları `dist/index.js` ve `dist/index.d.ts` dosyalarına işaret eder. `browser` alanı `./dist/link.js` dosyasını `./dist/link-browser.js` ile değiştirir; böylece paketleyiciler (bundler) bir tarayıcı paketine hiçbir zaman `node:` modülleri çekmez. `sideEffects: false`, paketleyicilerin kullanılmayan kodu atmasına izin verir. `files: ["dist"]` yalnızca derleme çıktısının yayımlandığı anlamına gelir. `engines.node >= 22`. `jsdelivr` ve `unpkg` alanları `dist/index.js` dosyasına işaret eder; böylece CDN'ler aynı dosyayı sunar. `publishConfig.access` `public`'tir. Geliştirme bağımlılıkları: `@types/node` ve `typescript`.
 
 #### Scripts
 - `build`: `dist` klasörünü siler, sonra `tsc` çalıştırır.

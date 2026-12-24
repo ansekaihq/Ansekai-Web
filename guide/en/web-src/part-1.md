@@ -36,7 +36,7 @@ Order that matters: the client is created, then `auth` signs a player in (module
 
 ### `package.json` — npm package description
 
-Name `@ansekai/web`, version `1.3.0`, MIT license, `"type": "module"` (ES modules only). `main`/`types`/`exports["."]` point to `dist/index.js` and `dist/index.d.ts`. The `browser` field replaces `./dist/link.js` with `./dist/link-browser.js`, so bundlers never pull `node:` modules into a browser bundle. `sideEffects: false` lets bundlers drop unused code. `files: ["dist"]` means only the build output is published. `engines.node >= 22`. The `jsdelivr` and `unpkg` fields point to `dist/index.js` so CDNs serve the same file. `publishConfig.access` is `public`. Dev dependencies: `@types/node` and `typescript`.
+Name `@ansekai/web`, version `1.3.1`, MIT license, `"type": "module"` (ES modules only). `main`/`types`/`exports["."]` point to `dist/index.js` and `dist/index.d.ts`. The `browser` field replaces `./dist/link.js` with `./dist/link-browser.js`, so bundlers never pull `node:` modules into a browser bundle. `sideEffects: false` lets bundlers drop unused code. `files: ["dist"]` means only the build output is published. `engines.node >= 22`. The `jsdelivr` and `unpkg` fields point to `dist/index.js` so CDNs serve the same file. `publishConfig.access` is `public`. Dev dependencies: `@types/node` and `typescript`.
 
 #### Scripts
 - `build`: removes `dist` then runs `tsc`.
