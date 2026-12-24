@@ -143,6 +143,15 @@ test("a stopped match leaves the line", async () => {
   assert.ok(calls.some((entry) => entry.path === "/api/rooms/cancel"));
 });
 
+// A request without an answer until its signal ends it. No socket is open here, without the timer Node would leave before a timeout fires
+function never(signal) {
+  return new Promise((_, reject) => {
+    const alive = setInterval(() => {}, 1000);
+
+    signal.addEventListener("abort", () => (clearInterval(alive), reject(signal.reason)), { once: true });
+  });
+}
+
 // A server for a wait in line, hang names a path that never answers
 function line(hang, regions = { regions: [{ name: "eu", probe: "" }], default: "eu" }) {
   const calls = [];
@@ -152,7 +161,7 @@ function line(hang, regions = { regions: [{ name: "eu", probe: "" }], default: "
     calls.push(path);
 
     if (path === hang && calls.filter((call) => call === path).length >= (path === "/api/rooms/current" ? 2 : 1)) {
-      return new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal.reason), { once: true }));
+      return never(init.signal);
     }
 
     const body = { "/api/players/login": session, "/api/rooms/regions": regions, "/api/rooms/current": { room: null, waiting: true }, "/api/rooms/cancel": { was: true } }[path] ?? {};
@@ -194,7 +203,7 @@ test("a wait that is stopped before it asked for a place asks for none", async (
 test("a region that never answers doesn't hold the others up", { timeout: 5000 }, async () => {
   const fetch = (url, init) => {
     if (new URL(url).host === "dead.test") {
-      return new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true }));
+      return never(init.signal);
     }
 
     const body = String(url).endsWith("/login") ? session : { regions: [{ name: "dead", probe: "http://dead.test" }, { name: "eu", probe: "" }], default: "dead" };
