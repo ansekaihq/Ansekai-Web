@@ -5,7 +5,7 @@ import { connect, type Socket as TcpSocket } from "node:net";
 import { AnsekaiError, unanswered } from "./errors.js";
 import { request, type HttpOptions } from "./http.js";
 import { readMessage } from "./listeners.js";
-import { maxMessage, toAnswer, type Answer, type Call, type LiveEvents, type Transport } from "./transport.js";
+import { answered, maxMessage, restedMs, toAnswer, type Answer, type Call, type LiveEvents, type Transport } from "./transport.js";
 
 // The Self protocol, only Node loads this file because a browser has no TCP or UDP sockets
 
@@ -23,6 +23,8 @@ const requestKind = 1;
 const responseKind = 2;
 const pushKind = 3;
 const resendMs = 250;
+const messageHead = 5; // The kind of a message and the id of its call
+const maxPacket = 1400; // Bytes of one packet of UDP, it crosses any network without being cut
 const forgottenMs = 4 * 60 * 1000; // The server forgets a session that stayed quiet for five minutes
 const packetWindow = 64n; // How far behind the newest packet one that comes late still counts
 
@@ -35,6 +37,7 @@ const ciphers: Record<string, { name: string; keySize: number }> = {
 
 type Pending = {
   method: string;
+  left: boolean; // It went out whole, the server may have it
   resolve: (answer: Answer) => void;
   raw?: (bytes: Uint8Array) => void; // A packet of the binary format of rooms, its answer stays bytes
   reject: (error: Error) => void;
@@ -70,7 +73,7 @@ class Sealer {
     header.writeBigUInt64BE(++this.counter, 17);
 
     const nonce = Buffer.concat([Buffer.alloc(4), header.subarray(17)]);
-    const message = Buffer.alloc(5);
+    const message = Buffer.alloc(messageHead);
 
     message[0] = requestKind;
     message.writeUInt32BE(id, 1);
@@ -106,7 +109,7 @@ class Sealer {
 
   // A packet that fails the tag or came before gives nothing
   open(packet: Buffer): { kind: number; id: number; body: Buffer } | null {
-    if (packet.length < headerSize + tagSize + 5) {
+    if (packet.length < headerSize + tagSize + messageHead) {
       return null;
     }
 
@@ -151,7 +154,8 @@ abstract class LinkTransport implements Transport {
     this.timeoutMs = timeoutMs;
   }
 
-  protected abstract write(packet: Buffer): void;
+  // left runs once the network took all of it
+  protected abstract write(packet: Buffer, left?: () => void): void;
   protected abstract shut(): void;
 
   // UDP can lose a message, TCP can't
@@ -164,7 +168,19 @@ abstract class LinkTransport implements Transport {
   send(call: Call): Promise<Answer> {
     const text = JSON.stringify({ method: call.method, params: call.params ?? {}, token: call.token });
 
-    return new Promise((resolve, reject) => this.request(text, { method: call.method, resolve, reject }));
+    return new Promise((resolve, reject) => this.request(text, { method: call.method, resolve, reject }, call.waitMs));
+  }
+
+  // A list is no call, the server says so and that is an answer
+  // Over UDP the question is as big as a packet gets, a network that only lets small ones through would answer a small one and lose the calls
+  async ask(waitMs: number): Promise<void> {
+    const question = this.resends ? JSON.stringify([".".repeat(maxPacket - headerSize - messageHead - tagSize - 4)]) : "[]";
+
+    await new Promise<Uint8Array>((resolve, reject) => this.request(question, { method: "", resolve: () => {}, raw: resolve, reject }, waitMs));
+  }
+
+  quietMs(): number {
+    return Date.now() - this.heardAt;
   }
 
   // A packet of the binary format of rooms, the answer comes back as bytes
@@ -176,7 +192,7 @@ abstract class LinkTransport implements Transport {
     return this.closed || Date.now() - this.usedAt > forgottenMs;
   }
 
-  private request(data: string | Uint8Array, entry: Omit<Pending, "timer" | "resend">) {
+  private request(data: string | Uint8Array, entry: Omit<Pending, "timer" | "resend" | "left">, waitMs = this.timeoutMs) {
     if (this.closed) {
       entry.reject(new AnsekaiError("network_error"));
       return;
@@ -189,20 +205,24 @@ abstract class LinkTransport implements Transport {
 
       // Nothing at all was heard meanwhile: a router or the server forgot this link
       if (this.heardAt <= began) {
-        this.events?.lost();
+        this.events?.lost(began - this.heardAt < restedMs);
         this.retire();
       }
-    }, this.timeoutMs);
-    const pending: Pending = { ...entry, timer };
+    }, waitMs);
+    const pending: Pending = { ...entry, timer, left: false };
+    const send = () =>
+      this.write(this.sealer.seal(id, data), () => {
+        pending.left = true;
+      });
 
     this.usedAt = began;
 
     if (this.resends) {
-      pending.resend = setInterval(() => this.write(this.sealer.seal(id, data)), resendMs);
+      pending.resend = setInterval(send, resendMs);
     }
 
     this.pending.set(id, pending);
-    this.write(this.sealer.seal(id, data));
+    send();
   }
 
   protected take(packet: Buffer) {
@@ -275,12 +295,12 @@ abstract class LinkTransport implements Transport {
     }
   }
 
-  // The link ended, the server may have run the calls that wait
+  // The link ended, the server may have run the calls that left whole and wait for their answer
   protected ended() {
     this.closed = true;
 
     for (const [id, entry] of [...this.pending]) {
-      this.settle(id, () => entry.reject(unanswered("network_error", entry.method)));
+      this.settle(id, () => entry.reject(unanswered("network_error", entry.method, entry.left)));
     }
   }
 
@@ -312,10 +332,11 @@ class UdpTransport extends LinkTransport {
     this.socket.unref();
   }
 
-  protected write(packet: Buffer) {
+  protected write(packet: Buffer, left?: () => void) {
     // The socket connects in the background, the resend covers the first packet
     try {
       this.socket.send(packet);
+      left?.();
     } catch {
       return;
     }
@@ -365,11 +386,15 @@ class TcpTransport extends LinkTransport {
     }
   }
 
-  protected write(packet: Buffer) {
+  protected write(packet: Buffer, left?: () => void) {
     const size = Buffer.alloc(4);
 
     size.writeUInt32BE(packet.length, 0);
-    this.socket.write(Buffer.concat([size, packet]));
+    this.socket.write(Buffer.concat([size, packet]), (error) => {
+      if (!error) {
+        left?.();
+      }
+    });
   }
 
   protected shut() {
@@ -378,9 +403,12 @@ class TcpTransport extends LinkTransport {
 }
 
 // Get a key over TLS and open the connection, the server refuses this without TLS
-export function openLink(http: HttpOptions, protocol: "tcp" | "udp", module: string): Promise<Transport> {
+// It is there once the server answered on it: a network that swallows its packets would swallow the first call too
+export async function openLink(http: HttpOptions, protocol: "tcp" | "udp", module: string): Promise<Transport> {
   // AES-GCM-SIV and ML-KEM need more than Node 22 has, those games stay on HTTP
-  return openSession(http, protocol, "/api/link/session", { module });
+  const began = performance.now();
+
+  return answered(await openSession(http, protocol, "/api/link/session", { module }), began, http.timeoutMs);
 }
 
 // The ciphers this file can speak, a room with another one stays on its WebSocket
@@ -388,7 +416,7 @@ export function linkCipher(encryption: string) {
   return encryption in ciphers;
 }
 
-// The same with any route that hands out a session, a room gives one for its ticket
+// The same with any route that hands out a session, a room gives one for its ticket and its hello is the first call
 export async function openSession(http: HttpOptions, protocol: "tcp" | "udp", path: string, body: Record<string, unknown>): Promise<Transport> {
   const session = await request<Session>(http, path, { method: "POST", body });
   const host = new URL(http.url).hostname.replace(/^\[|\]$/g, "");

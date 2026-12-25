@@ -96,9 +96,12 @@ Everything is single-threaded JavaScript on one event loop. There are no locks. 
 | `data.test.mjs` | data and plugins modules |
 | `files.test.mjs` | storage module |
 | `home.test.mjs` | home server lookup, which addresses count |
+| `connection.test.mjs` | which connection a module gets after one failed, with a fake opener and a fake `WebTransport` |
 | `link.test.mjs` | TCP and UDP links against a small server of the test on 127.0.0.1 |
 | `lost.test.mjs` | calls and files whose answer never comes: a raw server and a socket that takes a file and closes |
+| `network.test.mjs` | what was heard before a change of the network, with a page that tells about one |
 | `realtime.test.mjs` | realtime over `FakeSocket` |
+| `swallowed.test.mjs` | networks that swallow a connection: a server of the test with HTTP, WebSocket and a UDP port that answers nothing |
 | `rooms.test.mjs` | rooms, matching, addresses of rooms and probes, listeners that throw |
 | `timeline.test.mjs` | `Timeline`, `Room` clock, binary wire format, broken packets |
 | `websocket.test.mjs` | the WebSocket of the runtime against a raw server: ping, broken messages |

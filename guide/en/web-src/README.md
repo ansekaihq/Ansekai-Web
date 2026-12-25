@@ -64,6 +64,7 @@ Part 1 is [part-1.md](./part-1.md), part 2 is [part-2.md](./part-2.md).
 | `src/storage.ts` | where the session is saved | [part 1](./part-1.md#srcstoragets--where-the-session-is-saved-not-the-files-module) |
 | `src/timeline.ts` | smooth drawing between snapshots | [part 1](./part-1.md#srctimelinets--smooth-drawing-between-snapshots) |
 | `src/transport.ts` | `Call`, `Answer`, `Transport`, HTTP road, `Connection` | [part 2](./part-2.md#ansekaisdkswebsrctransportts--shared-types-http-road-and-the-per-module-connection) |
+| `src/network.ts` | how long ago somebody was heard, on this network | [part 2](./part-2.md#ansekaisdkswebsrcnetworkts--how-long-ago-somebody-was-heard) |
 | `src/websocket.ts` | WebSocket road and one-file sockets | [part 2](./part-2.md#ansekaisdkswebsrcwebsocketts--the-websocket-road-and-one-file-sockets) |
 | `src/webtransport.ts` | WebTransport road for rooms, modules, files | [part 2](./part-2.md#ansekaisdkswebsrcwebtransportts--webtransport-for-rooms-modules-and-files) |
 | `src/wire.ts` | binary format of rooms, `Vector3` | [part 2](./part-2.md#ansekaisdkswebsrcwirets--the-binary-format-of-rooms) |

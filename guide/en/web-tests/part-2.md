@@ -362,10 +362,10 @@ An empty `home` means the game lives on main: the client stays on the given addr
 
 ### `test/link.test.mjs` — TCP and UDP links against a server of the test
 
-`Peer` is the server side of a session: `seal(counter, kind, id, body)` makes a packet with any counter, `open` reads one of the client, `http(ports)` gives the options whose fetch hands the session out.
+`Peer` is the server side of a session: `seal(counter, kind, id, body)` makes a packet with any counter, `open` reads one of the client, `alive(packet)` answers what a new link asks first, `http(ports)` gives the options whose fetch hands the session out.
 
 #### `a packet of the server counts once over udp, a late one still counts`
-Counters 1, 3, 2, 3, 2, 1, 0, 70, 7, 6, 7, 71: each counts once, 6 is 64 behind 70 and too late.
+Counters 1, 4, 3, 2, 3, 2, 1, 0, 70, 7, 6, 7, 71: each counts once, 6 is 64 behind 70 and too late.
 
 #### `a message that can't be read ends neither the link nor the process, a length no packet has ends the link`
 Broken JSON, noise and a reply without a body over TCP: the next change still arrives. A frame of 4 GiB closes the link and `lost` is called.
@@ -374,7 +374,24 @@ Broken JSON, noise and a reply without a body over TCP: the next change still ar
 The server closes under a write and a read: `connection_lost` with `unsure`, and `network_error`. A call after that is refused at once.
 
 #### `a link the server forgot is left: after five quiet minutes, and after a call that heard nothing at all`
-The clock goes five minutes on and the link is `stale`. A server that never answers: the call times out and the owner hears `lost`.
+The clock goes five minutes on and the link is `stale`. A server that answers nothing but the first question: the call times out and the owner hears `lost`.
+
+#### `a link takes no call before the server answered on it: not where every packet is swallowed, and not where only the big ones are`
+Two UDP ports and a TCP server that answer nothing: `openLink` ends with `no_answer` in a few seconds, no call was sent.
+
+#### `a slow way to the server gets longer for the first answer`
+The session takes a second and the answer 2.3 seconds: the link is there.
+
+#### `a write that never left over tcp says so`
+The server reads nothing, 30 MB wait in front of a write and the connection breaks: both are a `network_error` that isn't `unsure`.
+
+### `test/connection.test.mjs` — which connection a module gets after one failed
+
+`modules(open)` is a `Connection` with an opener of the test, `browser(t, slow, info)` a client with a fake `WebTransport`, `skip(t)` moves its clock. The tests: an answer that refuses one module leaves the connection to the others, one the network swallows is tried for no module until a minute is over, a connection that falls silent again and again rests longer each time, a first answer that comes too late once and a server that was away for a moment don't turn WebTransport off, and a second file doesn't cut the first one off a session whose line is full.
+
+### `test/network.test.mjs` — another network
+
+The test is the page: it puts `addEventListener` and `navigator.connection` there before it loads the SDK. `offline`, `online` and another `type` forget what was heard, a new guess of the speed doesn't, and an upload after a change asks again.
 
 ### `test/lost.test.mjs` — calls and files whose answer never comes
 Calls and files whose answer never comes, against a raw server of the test and a `FileSocket` that takes bytes and closes.
@@ -405,7 +422,7 @@ Run: `node move.mjs url panel-cookie game-id key` (the code reads argv as url, p
 ### `test/realtime.test.mjs` — the realtime module over a fake WebSocket
 
 #### class `FakeSocket`
-Stands for the server side of a WebSocket. Static `all` (every socket opened) and `answers` (per method, a function from the call to a reply, or the string `"silent"` to not reply). Constructor records the URL and fires `open` in a microtask. `send(text)` records the JSON call, finds the reply (default `{status: 200, body: {}}`) and replies with `{id, reply}`. `push(change)` delivers a server event `realtime` (with `deleted: false` unless overridden). `close()` sets `readyState` 3 and fires `close`.
+Stands for the server side of a WebSocket. Static `all` (every socket opened) and `answers` (per method, a function from the call to a reply, or the string `"silent"` to not reply). Constructor records the URL and fires `open` in a microtask. `send(text)` records the JSON call, finds the reply (default `{status: 200, body: {}}`) and replies with `{id, reply}`. `push(change)` delivers a server event `realtime` (with `deleted: false` unless overridden). `close()` sets `readyState` 3 and fires `close`. The question of a new connection (`[]`) is answered and not recorded.
 
 Other helpers: `node(path, value, version)`, `wait(ms)`, `client(fetch)`, and `beforeEach` (resets sockets, sets a default `realtime.subscribe` answer with revision 1, installs `FakeSocket` as `globalThis.WebSocket`) and `afterEach` (restores the real one).
 
@@ -546,6 +563,10 @@ In binary format the first state packet defines key names (`varint` index plus t
 
 #### `over datagrams a late change is dropped and every change is acked`
 Sequence 1, 3, 2: state keeps 80 (the late seq 2 is ignored) and acks are sent for 1 and 3 only.
+
+### `test/swallowed.test.mjs` — networks that swallow a connection
+
+`serve(t, on)` is a real server of the test with HTTP, WebSocket and a UDP port that answers nothing. `on.wish` is the connection every module asks for, `on.strict` refuses HTTP, `on.socket: "silent"` opens a WebSocket and says nothing on it. `came` counts the calls, sessions, sockets and joins that arrived. The tests: six writes arrive once and none waits long, a module that takes nothing but UDP and six calls to it without any way, realtime, a room that needs a second ticket and the next one that doesn't wait, a room whose last connection is silent, a call to a room that fell silent, an upload and a download, files whose connection dies under them, files that go on after a minute without a network, a slow file that is never cut, an empty one whose socket never opened, the first write after a sleep, and a client that closes while a connection opens. `on.file(socket)` is what the socket of a file does, `hurry(t, times)` lets the clock of the client run faster.
 
 ### `test/websocket.test.mjs` — the WebSocket of the runtime against a raw server
 

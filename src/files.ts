@@ -1,9 +1,10 @@
 import type { Auth } from "./auth.js";
 import { AnsekaiError } from "./errors.js";
 import { browserModes, fetchFailed, locate, moveHome, type HttpOptions } from "./http.js";
-import { fileError, type Connection, type FileHead, type FileReply, type Protocol, type Transport } from "./transport.js";
+import { Quiet } from "./network.js";
+import { fileError, restedMs, stillMs, watchFile, type Connection, type FileHead, type FileReply, type LiveProtocol, type Protocol, type Transport } from "./transport.js";
 import { openModules, webTransportAvailable } from "./webtransport.js";
-import { moveFile } from "./websocket.js";
+import { askForFiles, moveFile } from "./websocket.js";
 
 export type FileAccess = "private" | "players" | "public";
 
@@ -37,7 +38,7 @@ export type FileBody = Blob | ArrayBuffer | ArrayBufferView | string;
 
 type UploadOptions = { name: string; contentType?: string; access?: FileAccess; folder?: string };
 type ReplaceOptions = { name?: string; contentType?: string };
-type Transfer = { signal?: AbortSignal }; // Bytes take as long as they take, only a signal stops them
+type Transfer = { signal?: AbortSignal }; // Bytes take as long as they take: a signal stops them, or a connection on which nothing moves for minutes
 
 // Every call takes the connection that the module wants, the bytes too: a WebSocket of their own or a stream of WebTransport, HTTP otherwise
 export class Storage {
@@ -45,7 +46,8 @@ export class Storage {
   private readonly auth: Auth;
   private readonly connection: Connection;
   private files: Promise<Transport> | null = null;
-  private noWebTransport = false; // The network let no QUIC through, files take the WebSocket from then on
+  private asking: Promise<void> | null = null; // Is anybody heard on a WebSocket here
+  private readonly sockets = new Quiet(); // How long ago somebody was
 
   constructor(http: HttpOptions, auth: Auth, connection: Connection) {
     this.http = http;
@@ -89,9 +91,63 @@ export class Storage {
       headers.Range = `bytes=${options.range.offset}-${options.range.offset + options.range.length - 1}`;
     }
 
-    const response = await this.fetch(`/api/storage/file?${new URLSearchParams({ id })}`, { method: "GET", headers, signal: options.signal ?? null });
+    return this.read(`/api/storage/file?${new URLSearchParams({ id })}`, headers, options.signal);
+  }
 
-    return new Uint8Array(await response.arrayBuffer());
+  // The bytes of a download over HTTP, they take as long as they take but not without an end when nothing comes anymore
+  private async read(path: string, headers: Record<string, string>, signal: AbortSignal | undefined): Promise<Uint8Array> {
+    const stop = new AbortController();
+    const aborted = () => stop.abort();
+    const received: Uint8Array[] = [];
+    let got = 0;
+    let there = false;
+    let still = false;
+    const watched = watchFile(
+      () => `${there} ${got}`,
+      () => stillMs(0),
+      () => {
+        still = true;
+        stop.abort();
+      },
+    );
+
+    signal?.addEventListener("abort", aborted, { once: true });
+
+    if (signal?.aborted) {
+      aborted();
+    }
+
+    try {
+      const response = await this.fetch(path, { method: "GET", headers, signal: stop.signal });
+
+      there = true;
+
+      for (const reader = response.body?.getReader(); reader; ) {
+        const { value, done } = await reader.read();
+
+        if (done) {
+          break;
+        }
+
+        received.push(value);
+        got += value.length;
+      }
+    } catch (error) {
+      throw still ? new AnsekaiError("timeout") : signal?.aborted ? new AnsekaiError("aborted") : error instanceof AnsekaiError ? error : new AnsekaiError("network_error");
+    } finally {
+      watched();
+      signal?.removeEventListener("abort", aborted);
+    }
+
+    const bytes = new Uint8Array(got);
+    let at = 0;
+
+    for (const piece of received) {
+      bytes.set(piece, at);
+      at += piece.length;
+    }
+
+    return bytes;
   }
 
   // Read a file as text
@@ -149,24 +205,39 @@ export class Storage {
   private async overRoad(head: FileHead, body: Blob | null, signal: AbortSignal | undefined): Promise<FileReply | null> {
     const lane = await this.connection.transportOf("storage");
     const road = this.connection.fileRoadOf("storage") ?? (lane.file ? lane.protocol : "http");
-    const tries: (() => Promise<FileReply>)[] = [];
+    const tries: [LiveProtocol, () => Promise<FileReply>][] = [];
 
     if (road === "webtransport" && lane.protocol === "webtransport" && lane.file) {
-      tries.push(() => lane.file!(head, body, { signal }));
-    } else if (road === "webtransport" && webTransportAvailable() && !this.noWebTransport) {
-      tries.push(async () => (await this.session()).file!(head, body, { signal }));
+      tries.push(["webtransport", () => lane.file!(head, body, { signal })]);
+    } else if (road === "webtransport" && webTransportAvailable() && !this.connection.rests("storage", "webtransport")) {
+      tries.push(["webtransport", async () => (await this.session()).file!(head, body, { signal })]);
     }
 
-    if ((road === "webtransport" || road === "websocket") && "WebSocket" in globalThis) {
-      tries.push(() => moveFile(this.http, head, body, { signal }));
+    if ((road === "webtransport" || road === "websocket") && "WebSocket" in globalThis && !this.connection.rests("storage", "websocket")) {
+      tries.push([
+        "websocket",
+        async () => {
+          await this.heardOnSocket(lane);
+
+          const reply = await moveFile(this.http, head, body, { signal });
+
+          this.sockets.heard();
+          return reply;
+        },
+      ]);
     }
 
-    for (const attempt of tries) {
+    for (const [kind, attempt] of tries) {
       let reply: FileReply;
 
       try {
         reply = await attempt();
       } catch (error) {
+        // Without an answer the next files don't try the same again for a while
+        if (error instanceof AnsekaiError && (error.code === "no_answer" || error.code === "timeout" || error.code === "network_error")) {
+          this.connection.failed("storage", kind, error);
+        }
+
         // An upload that left whole may be a file already, going another way would make a second one
         if (error instanceof AnsekaiError && (error.code === "aborted" || error.code === "read_failed" || error.status !== 0 || error.unsure)) {
           throw error;
@@ -185,6 +256,24 @@ export class Storage {
     }
 
     return null;
+  }
+
+  // A file on a WebSocket that a network swallows would wait for nothing, and an upload may be there already and couldn't go another way
+  // So it is only given to one when the server was heard on a WebSocket a moment ago, on the one of the module or on one that asks and closes
+  private async heardOnSocket(lane: Transport): Promise<void> {
+    if (this.sockets.ms() < restedMs || (lane.protocol === "websocket" && (lane.quietMs?.() ?? Infinity) < restedMs)) {
+      return;
+    }
+
+    this.asking ??= askForFiles(this.http)
+      .then(() => {
+        this.sockets.heard();
+      })
+      .finally(() => {
+        this.asking = null;
+      });
+
+    await this.asking;
   }
 
   // A session of WebTransport for files alone, when storage is on another connection, one that broke is opened again next time
@@ -206,7 +295,6 @@ export class Storage {
       },
       (error: unknown) => {
         forget();
-        this.noWebTransport = true;
         throw error;
       },
     );

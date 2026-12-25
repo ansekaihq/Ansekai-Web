@@ -166,7 +166,7 @@ Public fields: `auth`, `data`, `realtime`, `plugins`, `storage`, `cache`, `conte
 2. Chooses storage: given one, else `browserStorage()` if `localStorage` exists, else `memoryStorage()`.
 3. Removes trailing slashes from the url. Builds `HttpOptions` (`url` and `origin` both the given address, timeout, fetch bound to `globalThis`, storage).
 4. Detects Node (`process.versions.node`).
-5. Defines `open(protocol, module)`: awaits `locate`; for `"websocket"` calls `openSocket` (websocket.ts); for `"webtransport"` calls `openModules` and, if it fails, removes `webtransport` from `reachable` so it is never tried again by this client, then rethrows; otherwise it lazily imports `./link.js` (the `webpackIgnore`/`vite-ignore` comments keep bundlers from following it) and calls `openLink`.
+5. Defines `open(protocol, module)`: awaits `locate`; for `"websocket"` calls `openSocket` (websocket.ts); for `"webtransport"` calls `openModules`; otherwise it lazily imports `./link.js` (the `webpackIgnore`/`vite-ignore` comments keep bundlers from following it) and calls `openLink`.
 6. Builds `reachable`: `websocket` if `WebSocket` exists; `webtransport` if available; `tcp` and `udp` in Node only.
 7. Builds `Connection(httpTransport(http), open, reachable)` and every module.
 Side effects: none on the network until a call is made.
@@ -281,7 +281,7 @@ Files have an id for life. The bytes travel on the road the server names for fil
 `Transfer = { signal? }`: bytes take as long as they take, only an `AbortSignal` stops them (error `aborted`).
 
 #### `Storage` (class)
-Fields: `http`, `auth`, `connection`, `files` (a cached WebTransport session for files), `noWebTransport` (set when QUIC failed once).
+Fields: `http`, `auth`, `connection`, `files` (a cached WebTransport session for files), `asking` (the question whether anybody is heard on a WebSocket is on its way), `sockets` (a `Quiet`: how long ago somebody was).
 
 #### `Storage.upload(body, options)`
 Builds the query (`name`, optional `access`, `folder`) and calls `send`. Needs a signed in player. Returns the `StoredFile`. Errors include `file_too_large`, `too_many_files`, `uploads_disabled`, `invalid_file_name`.
@@ -290,7 +290,7 @@ Builds the query (`name`, optional `access`, `folder`) and calls `send`. Needs a
 Same id, new bytes (`name` defaults to an empty string if not given); links and saved ids keep working. Only the owner (`not_your_file` otherwise).
 
 #### `Storage.download(id, options)`
-First tries `overRoad` with a `download` head (token is optional). If that returns null, HTTP GET `/api/storage/file?id=...`, with a `Range: bytes=a-b` header when `range` is given. Returns a `Uint8Array`.
+First tries `overRoad` with a `download` head (token is optional). If that returns null, HTTP GET `/api/storage/file?id=...`, with a `Range: bytes=a-b` header when `range` is given, read piece by piece so that one that stands still ends (`watchFile`). Returns a `Uint8Array`.
 
 #### `Storage.text(id, options)`
 `download` then UTF-8 decode.
@@ -317,11 +317,11 @@ First tries `overRoad` with a `download` head (token is optional). If that retur
 No network: builds the link `/api/storage/file?id=...&key=<gameKey>` for a public file. Never expires.
 
 #### `Storage.overRoad(head, body, signal)` (private)
-Asks `connection.transportOf("storage")` and `fileRoadOf("storage")`. Builds a list of attempts: the lane's own `file` function if it is WebTransport; else a separate WebTransport session via `session()` (when allowed); then the WebSocket `moveFile`. Each failure that is not `aborted` and has status 0 moves to the next attempt; a server answer (status not 0) or abort is thrown. A reply with an error status becomes an error via `fileError`. Returns null when HTTP must take it.
+Asks `connection.transportOf("storage")` and `fileRoadOf("storage")`. Builds a list of attempts: the lane's own `file` function if it is WebTransport; else a separate WebTransport session via `session()` (when allowed); then the WebSocket `moveFile`. What rests in `Connection` is left out. A file only goes on a WebSocket when the server was heard on one in the last 40 seconds (`heardOnSocket`, on the one of the module or with `askForFiles`): on one that a network swallows it would wait for nothing, and an upload may be a file already. What failed without an answer is told to `Connection.failed`. Each failure that is not `aborted` and has status 0 moves to the next attempt; a server answer (status not 0) or abort is thrown. A reply with an error status becomes an error via `fileError`. Returns null when HTTP must take it.
 An upload that ends `unsure` left whole and may be a file already: its error is thrown instead of trying the next road, which would make a second file.
 
 #### `Storage.session()` (private)
-Opens (once) a WebTransport session for files only with `openModules(http, "storage")`. A lost session clears the cache so it opens again next time. A failure sets `noWebTransport = true` so files use the WebSocket from then on.
+Opens (once) a WebTransport session for files only with `openModules(http, "storage")`. A lost session clears the cache so it opens again next time. A failure lets WebTransport rest for a minute, the files use the WebSocket meanwhile.
 One that ended only forgets itself, never the session opened after it.
 
 #### `Storage.close()`
@@ -473,7 +473,7 @@ Constructor `(session, host, timeoutMs)`. Creates a connected UDP socket (udp6 i
 Constructor `(session, host, timeoutMs)`. Connects to the TCP port. Frames are a 4 byte big-endian length and then the packet. `gather` collects chunks and cuts complete frames to `take`; a frame longer than `maxMessage` (16 MiB) destroys the socket. `write` prepends the length. A socket close calls `events.lost()`. `shut` destroys the socket. Socket is `unref`ed.
 
 #### `openLink(http, protocol, module)`
-Calls `openSession` with `/api/link/session` and `{module}`. A comment says AES-GCM-SIV and ML-KEM need more than Node 22 has, so those games stay on HTTP.
+Calls `openSession` with `/api/link/session` and `{module}`, then `answered` (`transport.ts`): the link is only given out once the server answered on it. Over UDP the question is as big as a packet gets, a network that only lets small ones through would answer a small one and lose the calls. A comment says AES-GCM-SIV and ML-KEM need more than Node 22 has, so those games stay on HTTP.
 
 #### `linkCipher(encryption)`
 True if the cipher is in `ciphers`. `Rooms.join` uses it to decide whether a room can use a link.
@@ -509,13 +509,13 @@ Access is `public | players | shared | server`. A node has path, value, version,
 `Watch` is one listener with what it heard: for every path the newest revision, and whether it was deleted.
 
 #### Constants
-`module = "realtime"`, `pingMs` 20000, `udpPingMs` 5000 (a lost change has no other way to show up, and a router forgets a quiet road), `firstRetryMs` 1000, `lastRetryMs` 30000.
+`module = "realtime"`, `pingMs` 20000, `udpPingMs` 5000 (a lost change has no other way to show up, and a router forgets a quiet road), `firstRetryMs` 1000, `lastRetryMs` 30000, `steadyMs` 10000.
 
 #### `covers(watched, path)`
 True if the path equals the watched one or is under it; the empty path watches everything.
 
 #### `Realtime` (class)
-Fields: `connection`, `auth`, `watches` (path to its `Watch`es), `known` (for each watched path the revision up to which nothing of it is missing), `round` (goes up when everything stops, so an answer from before says nothing about what is heard after), `pinger`, `retry`, `retryMs`, `connecting`, and `listener`, what `Connection.live` calls.
+Fields: `connection`, `auth`, `watches` (path to its `Watch`es), `known` (for each watched path the revision up to which nothing of it is missing), `round` (goes up when everything stops, so an answer from before says nothing about what is heard after), `pinger`, `retry`, `retryMs`, `workedAt` (when the first path of this connection was heard), `connecting`, and `listener`, what `Connection.live` calls.
 
 #### `Realtime.constructor(connection, auth)`
 Registers `auth.onChange`: after a sign in or out (what this client may hear changes) it refreshes subscriptions if a ping timer is running.
@@ -571,7 +571,7 @@ Clears ping and retry timers and releases the connection.
 `round` goes up and `connecting` and `known` are let go, so nothing from before touches a listen that starts after it.
 
 #### `Realtime.reconnect()` (private)
-Only when there are watches and no retry is waiting. Waits `retryMs` times a random 0.5 to 1 (so clients do not all hit a returning server together), doubles `retryMs` up to 30 s, then connects and refreshes, retrying on failure.
+Only when there are watches and no retry is waiting. Waits `retryMs` times a random 0.5 to 1 (so clients do not all hit a returning server together), doubles `retryMs` up to 30 s, then connects and refreshes, retrying on failure. Only a connection that carried a watched path for `steadyMs` (`workedAt`) starts the wait over: one that opens and ends at once is asked less and less.
 
 ### `src/rooms.ts` — rooms: matching, joining, live play, and synced objects
 
@@ -594,13 +594,10 @@ Blends two rotations the short way (flips the sign if the dot product is negativ
 A clock that never jumps back: `performance.timeOrigin + performance.now()` in seconds.
 
 #### `socketPipe(socket, events)` (private)
-JSON WebSocket line. Each call has an id; the reply `{id, reply:{status, body}}` settles it (status 400 or more gives `AnsekaiError(body.error ?? "room_error", status)`). Messages without a reply go to `events.push`, one that can not be read is dropped. On close, pending calls fail with `network_error` and `events.lost()`. `say` on a closed socket rejects with `room_not_found`. `input` and `pong` are fire-and-forget through `say`.
+JSON WebSocket line. Each call has an id; the reply `{id, reply:{status, body}}` settles it (status 400 or more gives `AnsekaiError(body.error ?? "room_error", status)`). Messages without a reply go to `events.push`, one that can not be read is dropped. The calls wait in `Replies` (`transport.ts`), each ends with `timeout` after `timeoutMs`. On close, pending calls fail with `network_error` and `events.lost()`. `say` on a closed socket rejects with `room_not_found`. `input` and `pong` are fire-and-forget through `say`.
 
 #### `readReply(bytes)` (private)
 Reads a binary reply: skips one byte, then varint id, varint status, a value body.
-
-#### `settle(entry, reply)` (private)
-Resolves or rejects a `Waiting` by status.
 
 #### `binarySocketPipe(socket, events)` (private)
 Same WebSocket with binary frames (`binaryType = "arraybuffer"`). Text frames go to `push`; frames that are not a reply go to `events.packet`. Writes call, input, move/raw and pong packets with `WireWriter`. Sends only when the socket is open.
@@ -650,8 +647,8 @@ Blends two snapshots around `time` (positions and velocity by lerp, rotation by 
 #### `Room.leave()`
 Says `leave` (errors ignored) and ends the room locally.
 
-#### `Room.attach(open)`
-Called by `Rooms.join`. Opens the pipe with event callbacks (`push`, `packet`, `lost`; a loss sets `ended` and fires `lost` once) then says `hello` and stores `players`.
+#### `Room.attach(...ways)`
+Called by `Rooms.join` with the connections to try, in order. Opens each pipe with event callbacks (`push`, `packet`, `lost`; a loss sets `ended` and fires `lost` once), says `hello` and stores `players`. A connection counts once the room answered on it: a network that blocks TCP, UDP or WebTransport may let it open and swallow the rest. Without an answer in 4 seconds the next one takes its place, nothing is heard of the first one and its `silent` lets it rest for the next rooms. The last one has 10 seconds. An answer that refuses the player ends the join, and its connection is closed.
 A connection that broke under the first message is a `network_error`: the player isn't in the room without it.
 
 #### `Room.say(type, data)` (private)
@@ -718,7 +715,7 @@ Pings each region's probe (`this.http.url` when the probe is an empty string; sk
 At most the first 32 regions are pinged, one that needs longer than 3 seconds for an answer is no close one.
 
 #### `Rooms.join(roomId, options)`
-Format defaults to binary. POST `/api/rooms/join` gives a ticket, server url, room info and WebTransport info. For a room on another server its address goes through the rule of `serverAddress` (`invalid_url` when it does not count, the ticket goes nowhere) and the target options point there (`fixed`, that server names no home). `room.attach` then picks the road: TCP/UDP link in Node if `keyExchange` is `tls` and `linkCipher` accepts the cipher; WebTransport when the mode asks for it, format is binary, info is present and available, with a 4 second timeout (on failure it gets a new ticket because the first was used); otherwise a WebSocket at `/api/socket?ticket=...` with the binary or JSON pipe. Returns the `Room`. The `/api/rooms/join` call itself always goes to the SDK's current server (`this.http`); only the link, WebTransport and WebSocket connections use the room's own server.
+Format defaults to binary. POST `/api/rooms/join` gives a ticket, server url, room info and WebTransport info. For a room on another server its address goes through the rule of `serverAddress` (`invalid_url` when it does not count, the ticket goes nowhere) and the target options point there (`fixed`, that server names no home). `room.attach` then gets the roads in order: TCP/UDP link in Node if `keyExchange` is `tls` and `linkCipher` accepts the cipher; WebTransport when the mode asks for it, format is binary, info is present and available, with a 4 second timeout; and always a WebSocket at `/api/socket?ticket=...` with the binary or JSON pipe behind them. Each one after the first gets a new ticket because the first was used. One that rests goes behind the WebSocket, so a network that blocks it costs its 4 seconds once and not at every join; a room on another server rests with its host, that server alone may be out of reach. Returns the `Room`. The `/api/rooms/join` call itself always goes to the SDK's current server (`this.http`); only the link, WebTransport and WebSocket connections use the room's own server.
 
 #### `Rooms.onAssigned(listener)`
 Polls `current()` every 2 seconds; calls the listener when a new room id shows up. Failed checks are ignored, a listener that throws is reported and the polling goes on. Returns a stop function.
@@ -785,6 +782,8 @@ Empties.
 | `maxBusyTries` (http.ts) | 3 | retries on 503 `busy` |
 | `pingMs` / `udpPingMs` (realtime.ts) | 20000 / 5000 | realtime keep-alive |
 | `firstRetryMs` / `lastRetryMs` | 1000 / 30000 | realtime reconnect back-off |
+| `steadyMs` | 10000 | how long a connection has to work before the back-off starts over |
+| `helloMs` / `lastHelloMs` | 4000 / 10000 | the answer to the hello of a room, on the last connection |
 | `assignedPollMs` | 2000 | `onAssigned` polling |
 | `matchPollMs` | 1000 | `match` polling |
 | `pingRounds` | 3 | timed region pings |

@@ -4,9 +4,10 @@
 
 Bu bölüm, Ansekai web SDK'sının (`SDKs/web` içindeki TypeScript paketi, repo Ansekai-Web) "yollar" katmanıdır. Ansekai oyun backend'idir. Bir oyun onunla *modüller* (backend'in küçük, adlandırılmış özellikleri: `auth`, `data`, `realtime`, `plugins`, `storage`, `cache`, ...) üzerinden konuşur. `auth.login` gibi aynı çağrı farklı *yollardan* (protokoller) gidebilir: düz HTTP, bir WebSocket ya da WebTransport (tarayıcıdaki QUIC). TCP ve UDP de isim olarak vardır, ama tarayıcı bunları açamaz; bu yüzden tarayıcı onların yerine WebSocket veya WebTransport kullanır.
 
-Buradaki dört dosya şunlardır:
+Buradaki beş dosya şunlardır:
 
 - `transport.ts`: ortak tipler (`Call`, `Answer`, `Transport`), HTTP yolu ve `Connection` sınıfı. `Connection`, her modül için hangi yolun kullanıldığına karar verir ve sunucu isteyince bir modülü başka bir yola taşır.
+- `network.ts`: birinin ne kadar önce duyulduğu ve cihazın ağının ne zaman değiştiği.
 - `websocket.ts`: modül çağrıları için WebSocket yolu ve tek bir dosyayı taşımak için kullanılan ayrı bir WebSocket.
 - `webtransport.ts`: WebTransport yolu. İki işi vardır: odalar için düşük seviyeli bir boru (bir *oda*, sunucudaki canlı bir çok oyunculu alandır) ve WebSocket yolu gibi çalışan bir modül yolu; ayrıca dosya taşımaları kendi akışlarında (stream) yapılır.
 - `wire.ts`: odaların konuştuğu ikili (binary) format (`WireWriter`, `WireReader`, `Vector3`, paket tipi numaraları). Sunucunun kullandığı formatın aynısıdır.
@@ -41,7 +42,7 @@ Adım adım:
 
 1. Her şerit HTTP üzerinde başlar (`lane()` onu `wanted: "http"` ile oluşturur).
 2. Bir çağrı çıkar. Sunucunun cevabı ipuçları taşıyabilir: `protocol` (bu modülün istediği yol), `browser` (istek TCP veya UDP olduğunda tarayıcının kullanabileceği canlı yollar), `lane` (kendine ait bir yol adı) ve `files` (dosya baytlarının gideceği yer).
-3. `Connection.send` bu ipuçlarını `follow`'a verir. İstek, aktif yoldan farklıysa `follow`, bu istemcinin ulaşabildiği yolların listesini (`roads`) hesaplar ve sırayla dener (`openFirst`). Yol açılırken `lane.moving` bir promise tutar, böylece o şeride gelen sonraki çağrılar onu bekler.
+3. `Connection.send` bu ipuçlarını `follow`'a verir. İstek, aktif yoldan farklıysa `follow`, bu istemcinin ulaşabildiği yolların listesini (`roads`) hesaplar ve sırayla dener (`openFirst`). Yol açılırken `lane.moving` bir promise tutar, o şeride gelen sonraki çağrılar onu 250 ms bekler ve sonra var olan yolu alır. Başarısız olan bir dakika dinlenir.
 4. Yeni transport hazır olunca `replace` onu yerine koyar, eskisini kapatır (paylaşılan HTTP transport'u değilse) ve canlı olayları bağlar (`listen`).
 5. Başarısız bir taşıma hiçbir şeyi değiştirmez: eski yol çalışmaya devam eder.
 6. Sunucu bir çağrıyı `wrong_connection` koduyla reddederse, çağrı taşıma bittikten sonra bir kez daha gönderilir.
@@ -75,7 +76,7 @@ Bir yolun geri verdiği şey. `body` (veri) ve isteğe bağlı ipuçları: `prot
 Bilinmeyen bir değeri (JSON'dan ya da bir header'dan) kontrol eder; üç dosya yolundan biriyse döndürür, değilse `undefined` döndürür. `toAnswer`, `httpTransport.send` ve `Connection.setFileRoad` tarafından çağrılır. Sunucudan gelen çöp veriye karşı korur.
 
 #### `type LiveEvents`
-Açık bir bağlantının sahibine söyledikleri: `push(text)` (bir JSON metin olayı), `pushBytes?(bytes)` (ikili bir oda paketi), `lost()` (bağlantı öldü). Bu bölümde WebSocket ve WebTransport transport'ları yalnızca `push` ve `lost` kullanır. `pushBytes`, TCP/UDP bağlantısı (başka dosyalar) için tanımlanmıştır; burada kullanılmaz.
+Açık bir bağlantının sahibine söyledikleri: `push(text)` (bir JSON metin olayı), `pushBytes?(bytes)` (ikili bir oda paketi), `lost(silent?)` (bağlantı öldü; `silent`, az önce çalışan bir bağlantıda bir çağrı bütün süresini bekleyip hiçbir şey duymadıysa). Bu bölümde WebSocket ve WebTransport transport'ları yalnızca `push` ve `lost` kullanır. `pushBytes`, TCP/UDP bağlantısı (başka dosyalar) için tanımlanmıştır; burada kullanılmaz.
 
 #### `type FileHead`
 Bir dosya taşımanın ilk mesajı. Ya bir `upload` (`key`, isteğe bağlı `token`, `size` ve isteğe bağlı `name`, `access`, `folder`, `id`, `contentType` ile) ya da bir `download` (`key`, `token`, `id` ve bir aralık için isteğe bağlı `offset` ve `length`).
@@ -95,10 +96,24 @@ Canlı bir bağlantının aldığı JSON metnini bir `Answer`'a çevirir. Metind
 
 #### `class PendingCalls`
 JSON mesajları taşıyan bir bağlantıda cevaplarını bekleyen çağrılar, WebSocket ve WebTransport kullanır.
-- `send(call, write)`: çağrıya bir id verir, yazar ve bekler. Zaman aşımı `unanswered("timeout")` ile reddeder; çağrı gittiğinden beri hiçbir şey duyulmadıysa `silent` çalışır: bağlantı tek söz etmeden gitmiştir.
+- `send(call, write)`: çağrıya bir id verir, yazar ve bekler, varsa `call.waitMs` kadar. Zaman aşımı `unanswered("timeout")` ile reddeder; çağrı gittiğinden beri hiçbir şey duyulmadıysa `silent(lately)` çalışır: bağlantı tek söz etmeden gitmiştir. Çağrıdan önce 40 sn'den uzun süre sessizse `lately` false'tur: cihazın uykusundan sonra olduğu gibi unutulmuştur ve yenisi hemen çalışır.
 - `take(text)`: bir cevap çağrısına gider, bir değişiklik olduğu gibi döner.
 - `fail(unsent = 0)`: bağlantı bitti. `unsent` kadar baytı hiç çıkmadı, onların arasındaki çağrı `network_error`, giden bir yazma `connection_lost` verir.
+- `ask(waitMs, write)`: `[]` gönderir. Bu bir çağrı değildir, her sunucu bunu bir modüle bakmadan önce söyler ve hiçbir sınıra saymaz; cevabı bir çağrının adını vermez, 0 id'si altında alınır. Her cevap yeter.
+- `heard()`, `quietMs()`: sunucu duyuldu, bunun ne kadar önce olduğu. Dosyaların baytları da sayılır. `moving` şu an kaç dosyanın taşındığıdır.
 - `file()`: bağlantıda bir dosya da taşınıyor, sonucu bittiğini söyler.
+
+#### `answered(transport, began, timeoutMs)`, `firstWait(began, timeoutMs)`
+Yeni açılan bir bağlantıdaki ilk soru, her açıcı onunla biter (`Transport.ask`). Cevap gelmezse bağlantı kapatılır ve `no_answer` fırlatılır: paketlerini yutan bir ağ ya da WebSocket'i açıp hiçbir şey iletmeyen bir proxy ilk yazmayı da yutardı ve çalışıp çalışmadığını kimse söyleyemezdi. Bekleme, açılışın sürdüğünün 3 katıdır, en az 2 en çok 5 saniye.
+
+#### `class Rests`
+Yakın zamanda başarısız olan bağlantılar ve her birinin ne zamana kadar dinlendiği, protokolüne göre: bir dakika; `silent(road, worked)` ile, açıldıktan kısa süre sonra sessiz kalan biri her seferinde iki kat uzun, en çok 15 dakika, ve beş dakika çalışmış birinden sonra yine bir dakika. Bir bağlantıda kaç çağrı beklerse beklesin `Connection` sessizliğini bir kez sayar. `Connection.blocked` ağın yuttuklarını tutar, bütün modüller için, başka bir sunucudaki oda için host'uyla; `Lane.rests` bir modülün çağrısının altında sessiz kalanları ya da sunucunun ona vermediklerini.
+
+#### `watchFile(state, stillMs, stop)`, `stillMs(bytes)`
+Bağlantısı tek söz etmeden gitmiş bir dosyayı bitirir. `state` ne kadar ilerlediğidir, her değişiklik sayılır. İki dakika, bir telefon bir süre ağını kaybedebilir ve bağlantısı buna dayanır, ve yoldaki baytların saniyede 2 KB ile gereken süresi kadar durabilir: son bayt verildikten sonra yavaş bir sistemde 1 MB'a kadar bekleyebilir ve bir WebSocket mesajı ancak bütün olunca görülür. Uyuyan ya da arka planda kalan bir sayfa geç bakar, bu süreyi baştan başlatır.
+
+#### `class Replies`
+Bir odaya giden ve cevabını bekleyen çağrılar, WebSocket ve WebTransport üzerindeki bütün hatları kullanır. Her birinin bir id'si vardır ve süresi dolunca `timeout` ile biter.
 - `whenDone(left)`: hiçbir çağrı beklemediğinde ve hiçbir dosya taşınmadığında `left`'i çalıştırır.
 
 #### `type Route` ve `routes` tablosu (sabitler)
@@ -116,13 +131,13 @@ Bu tabloda olmayan bir metot HTTP üzerinde `unknown_method` ile başarısız ol
 HTTP `Transport`'unu oluşturur (`protocol: "http"`, `close` hiçbir şey yapmaz). Onun `send`'i rotayı arar (yoksa `AnsekaiError("unknown_method")` fırlatır), token ve params ile (yoksa `{}`; `GET` için gövde yok) `http.ts` içindeki `request`'i çağırır ve yanıt header'larından ipuçlarını yakalayan üç callback verir: protokol ve tarayıcı modları, şerit ve dosyalar. `{ body, ...hints }` döndürür. `request` bir `AnsekaiError` fırlatırsa, o ana kadar görülen ipuçları yeniden fırlatılmadan önce hataya kopyalanır; böylece reddedilen bir çağrı yine de modülü taşıyabilir. `client.ts` tarafından bir kez çağrılır (`new Connection(httpTransport(http), ...)`).
 
 #### `type Opener`
-`(protocol, module) => Promise<Transport>`. İstemcinin verdiği, canlı bir yol açan fonksiyon. `client.ts` içinde `websocket`'i `openSocket`'e, `webtransport`'u `openModules`'a (başarısız olursa `client.ts`, tekrar denenmesin diye `webtransport`'u `reachable`'dan çıkarır) ve `tcp`/`udp`'yi `link.js` içindeki `openLink`'e (yalnızca Node, gerektiğinde yüklenir) eşler.
+`(protocol, module) => Promise<Transport>`. İstemcinin verdiği, canlı bir yol açan fonksiyon. `client.ts` içinde `websocket`'i `openSocket`'e, `webtransport`'u `openModules`'a ve `tcp`/`udp`'yi `link.js` içindeki `openLink`'e (yalnızca Node, gerektiğinde yüklenir) eşler.
 
 #### `type LiveListener`
 Canlı değişiklik isteyen bir modülün (realtime) duymak istedikleri: `push(text)`, `lost()` (bağlantı gitti, çağrılar tekrar HTTP üzerinde), `moved()` (başka bir bağlantı devraldı, yani sunucu onun üzerindeki dinlemeleri bilmiyor ve modül yeniden dinlemelidir).
 
 #### `type Lane` (özel)
-Bir şeridin durumu: `active` (kullanımdaki transport), `wanted` (sunucunun istediği protokol), `browser` (sunucunun, TCP veya UDP için tarayıcının kullanabileceğini söyledikleri), `moving` (taşıma sürerken bir promise, yoksa null), `listener`.
+Bir şeridin durumu: `active` (kullanımdaki transport), `wanted` (sunucunun istediği protokol), `browser` (sunucunun, TCP veya UDP için tarayıcının kullanabileceğini söyledikleri), `moving` (taşıma sürerken bir promise, yoksa null), `movingSince`, `rests` (bir çağrısının altında sessiz kalanlar ya da alamadıkları), `listener`.
 `opening`, canlı bir modülün istediği, yoldaki bağlantıdır.
 
 #### `class Connection`
@@ -131,7 +146,7 @@ Bir şeridin durumu: `active` (kullanımdaki transport), `wanted` (sunucunun ist
 - `constructor(http, open, reachable)`: bunları saklar. `client.ts` içinde kurulur; `client.ts` içindeki `reachable`, global `WebSocket` varsa `websocket`'i içerir, `webTransportAvailable()` ise `webtransport`'u ekler, `tcp` ve `udp`'yi yalnızca Node'da çalışırken ekler.
 - `protocolOf(module)`: modülün çağrılarının şu an kullandığı protokol.
 - `preferredProtocolOf(module)`: sunucunun istediği protokol (`wanted`), bu istemci oraya taşınamasa bile.
-- `send(call, again = false)`: ana giriş. Modül adı, `method`'un ilk noktadan önceki kısmıdır; şerit anahtarı `call.lane ?? module`'dür. `lane.moving`'i bekler, kullanılan yolu hatırlar, gönderir. Başarıda: `answer.files`'ı modül için saklar, `call.onLane(answer.lane ?? null)` çağırır ve sunucunun adlandırdığı şeritte (ya da modül şeridinde) istenen protokolle (`answer.protocol ?? used`) `follow` çağırır. `status !== 0` olan bir `AnsekaiError`'da (sunucu cevap verdi, yani yolu biliyor; status 0, ağın başarısız olduğu anlamına gelir) hatanın ipuçlarını da izler. Kod `wrong_connection` ise ve bu ilk denemeyse, taşımayı bekler ve yol gerçekten değiştiyse aynı çağrıyı `lane: error.lane` ile bir kez daha gönderir. Sonra asıl hatayı fırlatır. Yan etki: arka planda soket açabilir.
+- `send(call, again = false)`: ana giriş. Modül adı, `method`'un ilk noktadan önceki kısmıdır; şerit anahtarı `call.lane ?? module`'dür. `lane.moving`'i `soon` ile, taşıma başladıktan en çok 250 ms sonrasına kadar bekler. `restedMs`ten uzun süre sessiz kalan bir bağlantıdaki yazma önce bir sorunun cevabını bekler (`ask`, `askAgainMs`), cevap gelmezse şerit onu bırakır ve yazmayı HTTP alır. Sonra kullanılan yolu hatırlar, gönderir. Başarıda: `answer.files`'ı modül için saklar, `call.onLane(answer.lane ?? null)` çağırır ve sunucunun adlandırdığı şeritte (ya da modül şeridinde) istenen protokolle (`answer.protocol ?? used`) `follow` çağırır. `status !== 0` olan bir `AnsekaiError`'da (sunucu cevap verdi, yani yolu biliyor; status 0, ağın başarısız olduğu anlamına gelir) hatanın ipuçlarını da izler. Kod `wrong_connection` ise ve bu ilk denemeyse, taşımayı bekler ve yol gerçekten değiştiyse aynı çağrıyı `lane: error.lane` ile bir kez daha gönderir. Sonra asıl hatayı fırlatır. Yan etki: arka planda soket açabilir.
 - `transportOf(module)`: süren bir taşımayı bekler, sonra aktif transport'u döndürür. `files.ts` tarafından kullanılır.
 - `hint(module, protocol, browser?)`: başka bir yolun (HTTP üzerinden bir dosyanın baytları) modülün nerede olmak istediğini söylemesini sağlar; yalnızca `follow` çağırır.
 - `fileRoadOf(module)`: bilinen dosya yolu; o modülün bir çağrısı cevap verene kadar `undefined`.
@@ -140,9 +155,11 @@ Bir şeridin durumu: `active` (kullanımdaki transport), `wanted` (sunucunun ist
 - `release(module)`: dinleyiciyi temizler ve HTTP'ye döner. `live` için hâlâ açılmakta olan bir bağlantı gelince kapatılır.
 - `drop(module)`: realtime tarafından, bir bağlantı cevap vermeyi bıraktığında kullanılır. HTTP'ye döner ve dinleyiciye `lost()` der.
 - `lane(module)` (özel): şeridi al ya da oluştur (HTTP üzerinde başlar).
-- `roads(protocol, browser)` (özel): denenecek yolların sıralı listesi. İstenen protokol ulaşılabilirse ilk sıradadır; istek TCP veya UDP ise ve ulaşılamıyorsa sunucudan gelen `browser` listesini kullanır; istek `webtransport` ise yedek olarak sona WebSocket eklenir. Tekrarlar çıkarılır ve yalnızca ulaşılabilir yollar kalır.
-- `openFirst(roads, module)` (özel): her yolu `open` ile dener; açılan ilk yol kazanır; başarısızlık bir sonrakine geçer. Hepsi başarısız olursa son hatayı (liste ulaşılabilir hiçbir şey içermiyorsa `network_error`) fırlatır.
-- `follow(lane, module, protocol, browser?)` (özel): `wanted` ve `browser`'ı kaydeder. Zaten o protokoldeyse ya da bir taşıma sürüyorsa döner. İstek HTTP ise, yalnızca kimse dinlemiyorsa HTTP'ye döner (HTTP değişiklikleri duyamaz, bu yüzden canlı bir modül olduğu yerde kalır). Aksi halde `roads` hesaplar; hiçbiri yoksa ya da zaten en iyisindeyse döner. Yoksa taşımayı başlatır: `lane.moving`, `openFirst` promise'idir, sonra `replace`, sonra `listener.moved()`; her başarısızlık yutulur (mevcut yol çalışmaya devam eder) ve `moving` sonunda temizlenir.
+- `rests(module, road, host?)`: bir bağlantı bu modül için ya da bu ağda dinleniyor mu.
+- `failed(module, road, error, there?, host?)`: birinin neden başarısız olduğu. `no_answer` ağdır, bir dakika boyunca hiçbir modül onu alamaz. Diğer her şey yalnızca bu modülle ilgilidir: bir sınır, bir anahtar değişimi ya da neden söylemeyen bir WebSocket'in `error` olayı. `there`, sunucunun az önce cevap verdiğini söyler; onsuz, ulaşılamayan bir sunucu bağlantıları hakkında bir şey söylemez.
+- `roads(lane, protocol, needed?)` (özel): denenecek yolların sıralı listesi. İstenen protokol ulaşılabilirse ilk sıradadır; istek TCP veya UDP ise arkasından sunucudan gelen `browser` listesi, sunucu bir şey adlandırmadıysa Node'da WebSocket gelir; istek `webtransport` ise yedek olarak sona WebSocket eklenir. Tekrarlar çıkarılır ve yalnızca ulaşılabilir yollar kalır. Dinlenen dışarıda kalır, `needed` ile sona gider: başka yolu olmayan bir çağrı onu yine dener.
+- `openFirst(lane, roads, module, there)` (özel): her yolu `open` ile dener; açılan ilk yol kazanır; başarısızlık bir sonrakine geçer ve `failed`'a söylenir. Sıra kullanılan yola gelirse o kalır. `close()` sonrasında açılan bir yol yeniden kapatılır. Hepsi başarısız olursa son hatayı (liste ulaşılabilir hiçbir şey içermiyorsa `network_error`) fırlatır.
+- `follow(lane, module, protocol, browser?, refused?)` (özel; `refused`, modülün az önce bir çağrıyı kabul etmediği yoldur, o zaman başka biri gerekir): `wanted` ve `browser`'ı kaydeder. Zaten o protokoldeyse ya da bir taşıma sürüyorsa döner. İstek HTTP ise, yalnızca kimse dinlemiyorsa HTTP'ye döner (HTTP değişiklikleri duyamaz, bu yüzden canlı bir modül olduğu yerde kalır). Aksi halde `roads` hesaplar; hiçbiri yoksa ya da zaten en iyisindeyse döner. Yoksa taşımayı başlatır: `lane.moving`, `openFirst` promise'idir, sonra `replace`, sonra `listener.moved()`; her başarısızlık yutulur (mevcut yol çalışmaya devam eder) ve `moving` sonunda temizlenir.
 - `replace(lane, transport)` (özel): `lane.active`'i değiştirir. Eski transport paylaşılan HTTP transport'u değilse, olaylarını ayırır ve kapatır. Sonra yenisine olayları bağlar: `push` dinleyiciye gider ve `lost` (yalnızca o transport hâlâ aktifse) şeridi HTTP'ye düşürür ve dinleyiciye haber verir.
 - `close()`: tüm dinleyicileri kaldırır, her şeridi HTTP'ye koyar ve canlı transport'ları hemen kapatır.
 - Bir `send`, `stale` olan bir transport'u asla kullanmaz, şerit önce bırakılır. `live` aynı anda tek bağlantı açar (`lane.opening`); bu arada bırakıp geri gelen modül yoldakini alır, tamamen bırakan `aborted` alır.
@@ -153,6 +170,11 @@ Bir `Blob`'u her seferinde bir parça (her biri `size` bayt) okuyan asenkron bir
 
 #### `fileError(reply)`
 `reply.status < 400` ise `null` döndürür, değilse `body.error`'dan (varsayılan `"server_error"`), status'tan ve `retryAfter`'dan oluşturulmuş bir `AnsekaiError` döndürür. Eksik bir gövde `{}` sayılır. `files.ts` tarafından kullanılır.
+
+### `Ansekai/SDKs/web/src/network.ts` — birinin ne kadar önce duyulduğu
+
+#### `class Quiet`
+`heard()` anı yazar, `ms()` bunun ne kadar önce olduğunu söyler, ilk seferden önce `Infinity`. Hiç atlamayan saate ve duvardakine bakar, çünkü ilki uyuyan bazı cihazlarda durur, ve uzun olan süre sayılır. Ağın değişmesi onu unutturur: `offline`, `online` ve `navigator.connection`'ın başka bir `type`'a `change`'i. O olay her yeni hız tahminini de söyler, o aynı ağdır. Node bir şey söylemez. `PendingCalls` ve `Storage` kullanır.
 
 ### `Ansekai/SDKs/web/src/websocket.ts` — WebSocket yolu ve tek dosyalık soketler
 
@@ -167,16 +189,20 @@ Bir modül için açık bir WebSocket. Her çağrı ve her değişiklik bir JSON
 - `file(head, body, move)`: bu soketi kullanmaz; `moveFile` çağırır, böylece dosya baytları diğer çağrıların önünde beklemez.
 - `take(text)` (özel): `calls.take`, bir değişiklik `events`'e gider. Okunamayan bir mesaj atılır (`readMessage`).
 - `retire()`: hiçbir çağrı beklemediğinde soketi kapatır.
-- `close()`: bekleyen çağrıları başarısız yapar, soketi kapatır. Hangi baytların hiç çıkmadığını `bufferedAmount` söyler.
+- `close()`: bekleyen çağrıları başarısız yapar, soketi kapatır. Bir WebSocket içinde bekleyeni kapanmadan önce yine gönderir, bu yüzden aralarındaki bir yazma `unsure` olur; `bufferedAmount` neyin hiç çıkmadığını yalnızca bağlantı kendiliğinden koptuğunda söyler.
 
 #### `openSocket(http, module)`
-`<http yerine ws konmuş url>/api/socket?key=<gameKey>&module=<module>` adresine bir WebSocket açar. Tarayıcı bir WebSocket'e header ekleyemez, bu yüzden oyun anahtarı adrese konur. Bir `SocketTransport` promise'i döndürür. `http.timeoutMs` sonra `timeout` ile (ve soketi kapatarak), ya da bir `error` olayında `network_error` ile reddeder. `client.ts` tarafından `websocket` yolunun opener'ı olarak çağrılır.
+`<http yerine ws konmuş url>/api/socket?key=<gameKey>&module=<module>` adresine bir WebSocket açar. Tarayıcı bir WebSocket'e header ekleyemez, bu yüzden oyun anahtarı adrese konur. Sunucunun üzerinde cevap verdiği bir `SocketTransport` promise'i döndürür (`answered`). `http.timeoutMs` sonra `no_answer` ile (ve soketi kapatarak), ya da bir `error` olayında `network_error` ile reddeder. `client.ts` tarafından `websocket` yolunun opener'ı olarak çağrılır.
+
+#### `askForFiles(http)`
+Bir dosyanın bağlantısında kimse duyuluyor mu: `/api/socket/file` açar ve `[]` gönderir, sunucunun bir modüle bakmadan cevapladığı, başlık olmayan bir başlık. Her cevap yeter, yoksa `no_answer`. `files.ts` kullanır.
 
 #### `moveFile(http, head, body, move)`
 Bir dosyayı `<ws url>/api/socket/file` adresindeki kendi WebSocket'inde taşır. Protokol: açıldıktan sonra head'i JSON metin olarak gönder, sonra (yükleme için) baytları ikili mesajlar olarak gönder. Sunucu bir JSON metniyle (`status`, `headers`, `body`, `length`), sonra (indirme için) baytları içeren ikili mesajlarla cevap verir. Head girdiğinde ve alınan baytlar `length`'e ulaştığında biter. Ayrıntılar:
 - `binaryType` `arraybuffer`'dır.
 - JSON olmayan bir head `network_error` ile başarısız olur.
 - `finish(error)` bir kez çalışır: abort dinleyicisini kaldırır, soketi kapatır, sonra hatayla ya da cevap yoksa `network_error` ile reddeder; aksi halde alınan parçaları tek bir `Uint8Array`'de birleştirir ve `{...reply, bytes}` ile çözer.
+- Asla sonsuza kadar beklemez: soketin açılması ve bir indirmenin ilk cevabı için `http.timeoutMs`, ondan sonraki her şey için `stillMs`. Bütünüyle gitmiş bir yükleme o zaman `unsure` biter.
 - Abort: `move.signal` zaten abort edilmişse hemen `aborted` ile başarısız olur; değilse abort'u dinler.
 - Yükleme döngüsü: Blob'u `pieces(body, filePiece)` ile okur; her parçadan önce `socket.bufferedAmount > fileAhead` olduğu sürece (10 ms'lik adımlarla) bekler, böylece yavaş bir ağ belleği doldurmaz; bittiyse durur; `onProgress(sent, body.size)` bildirir. Bir okuma hatası `read_failed` olur.
 - İndirme: her ikili mesaj `received`'a eklenir ve `onProgress(got, length)` çağrılır.
@@ -216,19 +242,19 @@ Bir uzunluğu QUIC değişken uzunluklu tamsayısı olarak kodlar: 0x40'ın alt�
 Bir hex metnini baytlara çevirir (bayt başına iki karakter). Doğrulama yok: kötü hex, 0'a dönüşen `NaN` baytlar verir.
 
 #### `connect(url, info, timeoutMs)`
-Bir `WebTransport` oturumu oluşturur. `info.certificateHash` ayarlıysa, tarayıcı o sertifikaya güvensin diye `sha-256` algoritmasıyla `serverCertificateHashes` verir; yoksa varsayılan güven. `transport.ready`'yi bir zamanlayıcıyla yarıştırır. Başarısızlıkta oturumu kapatır ve `AnsekaiError("timeout")` ya da `network_error` fırlatır. Zamanlayıcı `finally` içinde temizlenir. `openWebTransport` ve `openModules` tarafından çağrılır.
+Bir `WebTransport` oturumu oluşturur. `info.certificateHash` ayarlıysa, tarayıcı o sertifikaya güvensin diye `sha-256` algoritmasıyla `serverCertificateHashes` verir; yoksa varsayılan güven. `transport.ready`'yi bir zamanlayıcıyla yarıştırır. Başarısızlıkta oturumu kapatır ve süre dolunca `AnsekaiError("no_answer")`, yoksa `network_error` fırlatır. Zamanlayıcı `finally` içinde temizlenir. `openWebTransport` ve `openModules` tarafından çağrılır.
 
 #### `readPackets(readable, take)`
 Herhangi bir yerinden kesilmiş olabilecek bir bayt akışını okur ve paketlere böler. Her paket `varint length + payload`'dır. Varint'in ilk baytı boyutunu verir (`1 << (first >> 6)`: 1, 2, 4 ya da 8 bayt); uzunluk kalan baytlardan big-endian olarak okunur (üst iki bit maskelenir). Yeterli bayt olunca `take(payload)` çağrılır ve tampon ilerler. `take`, `readMessage` üzerinden çalışır; okunamayan bir paket tek başına atılır. Akış bittiğinde ya da fırlattığında (oturum bitti; catch sessizdir) ve bir uzunluk `maxMessage`'ın (16 MiB) üstündeyse döner. Çağıran, sonu `lost`'a çevirir. Uç durum: 8 baytlık biçim okunur (32 bit taşmasını önlemek için aritmetik çarpma kullanır), ama bu SDK onu hiç yazmaz. Tampon her chunk'ta `concat` ile yeniden kurulur, bu yüzden çok küçük chunk'lar halinde gelen çok büyük paketler kopyalama maliyeti getirir.
 
-#### `openWebTransport(url, info, events, timeoutMs)`
+#### `openWebTransport(url, info, events, timeoutMs, callMs?)`
 Bir oda için oturum açar ve bir `WebTransportPipe` döndürür. Adımlar: `connect`, bir çift yönlü akış (mutlaka ulaşması gerekenler için) ve bir datagram yazıcısı oluşturma. İçinde:
 - `open` bayrağı ve `lost()`: bir kez çalışır; bekleyen tüm çağrıları `network_error` ile reddeder, temizler, oturumu kapatır ve `events.lost()` çağırır.
 - `take(bytes)`: ilk bayt `packets.reply` değilse `events.packet`'e verilir. Bir cevap `WireReader` ile okunur: tip baytını atla, `varint` id, `varint` status, sonra bir `value` (gövde, null ise `{}`). Bekleyen kaydı id ile bulur ve kaldırır; status 400+ ise `AnsekaiError(body.error ?? "room_error", status)` ile reddeder, değilse gövdeyle çözer.
 - Okuyucular: akış üzerinde bir döngü (`readPackets`) ve gelen datagramlar üzerinde bir döngü; ikisi de `take`'i `readMessage` üzerinden besler, yani okunamayan bir paket tek başına atılır. `transport.closed` de `lost`'u tetikler.
 - `onStream(packet)`: akışa `varint length + packet` yazar; bir yazma hatası `lost` çağırır.
 - `onDatagram(packet)`: kapalıysa hiçbir şey yapmaz; `maxDatagram`'dan büyükse akışı kullanır; değilse datagram olarak yazar ve hataları yok sayar (kaybolan bir datagram sorun değildir, sonraki aynı şeyi ya da daha fazlasını söyler).
-Döndürülen boru: `say`, kapalıysa hemen `room_not_found` ile reddeder, değilse akışa bir `packets.call` paketi (tip baytı, varint id, metin `type`, değer `data`) gönderir ve cevabı bekler (burada `say` için zaman aşımı yok; (belirsiz: rooms.ts içindeki çağıran bir tane ekleyebilir)). `input` bir `packets.input` datagram'ı gönderir; `raw` verilen baytları datagram olarak gönderir; `pong` bir f64 zamanla `packets.pong` gönderir; `ack` bir varint sırayla `packets.ack` gönderir; `close` `open=false` yapar ve oturumu kapatır. Çağıran: `rooms.ts`.
+Döndürülen boru: `say`, kapalıysa hemen `room_not_found` ile reddeder, değilse akışa bir `packets.call` paketi (tip baytı, varint id, metin `type`, değer `data`) gönderir ve cevabı en çok `callMs` bekler. `input` bir `packets.input` datagram'ı gönderir; `raw` verilen baytları datagram olarak gönderir; `pong` bir f64 zamanla `packets.pong` gönderir; `ack` bir varint sırayla `packets.ack` gönderir; `close` `open=false` yapar ve oturumu kapatır. Çağıran: `rooms.ts`.
 
 #### `textEncoder`, `textDecoder`, `infos` (modül sabitleri)
 Paylaşılan UTF-8 encoder/decoder ve sunucu URL'sinden onun `WebTransportInfo` promise'ine giden bir önbellek haritası olan `infos`.
@@ -237,7 +263,7 @@ Paylaşılan UTF-8 encoder/decoder ve sunucu URL'sinden onun `WebTransportInfo` 
 WebTransport üzerinden modül yolu: WebSocket'tekiyle aynı JSON çağrıları ve değişiklikleri, tek bir akışta, her mesaj `varint length + UTF-8 JSON` olarak çerçevelenmiş. Constructor oturumu, akış yazıcısını, okunabilir akışı ve zaman aşımını alır; `readPackets`'ı başlatır (her paket metne çözülür ve `take`'e geçirilir) ve akış ya da oturum bittiğinde `lost` çağırır (`open=false` yap, hepsini başarısız yap, oturumu kapat, olayları haberdar et).
 - `listen(events)`: WebSocket'tekiyle aynı.
 - `send(call)`: kapalıysa `network_error` ile reddeder; değilse `SocketTransport.send` gibidir ama çerçevelenmiş metni yazar; bir yazma hatası transport'u kapatır.
-- `file(head, body, move)`: bir dosyayı aynı oturumun yeni bir çift yönlü akışında taşır. Oturum kapalıysa `network_error` ile reddeder. Bir sıfır baytı yazar, sonra çerçevelenmiş head'i (`varint length + JSON`), sonra gövde parçalarını (her biri 64 KiB, her birinden sonra `onProgress`), sonra yazma tarafını kapatır. Cevabı okuma: önce çerçevelenmiş bir JSON head (`status`, `headers`, `body`, `length`), sonra akış bitene kadar indirmenin baytları; head ile aynı chunk'ta gelen baytlar saklanır. Abort: dinleyici yazıcıyı ve okuyucuyu iptal eder; ardından bir `aborted` hatası fırlatılır. Head hiç gelmediyse, uzunluğu `maxMessage`'ın üstündeyse ya da `length`'ten az bayt geldiyse `network_error` fırlatır. QUIC akış denetimi hızı korur, bu yüzden WebSocket'teki gibi bir tampon beklemesi yoktur. Abort dinleyicisi `finally` içinde kaldırılır. `AnsekaiError` olmayan her hata `network_error` olur.
+- `file(head, body, move)`: bir dosyayı aynı oturumun yeni bir çift yönlü akışında taşır. Oturum kapalıysa ya da 40 saniyeden uzun süre sessiz kalmışsa ve bir soruya cevap vermiyorsa `network_error` ile reddeder. Başka bir dosya taşınırken kimse sormaz: cevap onun baytlarının arkasında beklerdi ve onlar oturumun orada olduğunu gösterir. Cevap vermeyen bir oturum, üzerindeki çağrılar ve dosyalar bitince bırakılır. Duran bir dosyayı `watchFile` bitirir. Bir sıfır baytı yazar, sonra çerçevelenmiş head'i (`varint length + JSON`), sonra gövde parçalarını (her biri 64 KiB, her birinden sonra `onProgress`), sonra yazma tarafını kapatır. Cevabı okuma: önce çerçevelenmiş bir JSON head (`status`, `headers`, `body`, `length`), sonra akış bitene kadar indirmenin baytları; head ile aynı chunk'ta gelen baytlar saklanır. Abort: dinleyici yazıcıyı ve okuyucuyu iptal eder; ardından bir `aborted` hatası fırlatılır. Head hiç gelmediyse, uzunluğu `maxMessage`'ın üstündeyse ya da `length`'ten az bayt geldiyse `network_error` fırlatır. QUIC akış denetimi hızı korur, bu yüzden WebSocket'teki gibi bir tampon beklemesi yoktur. Abort dinleyicisi `finally` içinde kaldırılır. `AnsekaiError` olmayan her hata `network_error` olur.
 - `take(text)` (özel): `SocketTransport.take` ile aynı.
 - `failAll()` (özel): aynı.
 - `close()`: `open=false`, hepsini başarısız yap, oturumu kapat.
@@ -310,7 +336,7 @@ Bir `Uint8Array`'den paket okur (aynı bellek üzerinde bir `DataView` tutar, `b
 
 ## Isıran şeyler
 
-- Bir şeridin taşınması asenkrondur. `lane.moving` ayarlıyken `send` bekler ve `follow` yeni bir şey yapmaz. Önce `lane.moving`'i await etmeden `lane.active` üzerinden gönderen kod eklemeyin.
+- Bir şeridin taşınması asenkrondur. `lane.moving` ayarlıyken `send` kısa bir süre bekler ve `follow` yeni bir şey yapmaz. Önce `soon` çağırmadan `lane.active` üzerinden gönderen kod eklemeyin.
 - `follow` başarısız taşımaları bilerek yutar. Bir WebSocket açılamazsa modül sessizce eski yolunda kalır. Aradaki farkı görmek için `protocolOf` ile `preferredProtocolOf`'a bakın.
 - Canlı bir modül (dinleyicisi olan) sunucu HTTP dediği için asla HTTP'ye dönmez; bunu yalnızca `release` ya da `drop` yapar.
 - `replace` eski canlı transport'u emekliye ayırır ama paylaşılan HTTP transport'una asla dokunmaz. Bu kontrolü koruyun, yoksa kapatmak her şeridi bozar.
@@ -318,7 +344,6 @@ Bir `Uint8Array`'den paket okur (aynı bellek üzerinde bir `DataView` tutar, `b
 - `status === 0` olan hatalar SDK'nın ürettiği ağ hatalarıdır ve ipuçları izlenmez. Gerçek bir status'lu hatalar sunucudan gelir ve izlenir.
 - `wrong_connection` yeniden denemesi döngüleri önlemek için yalnızca bir kez olur (`again`).
 - `SocketTransport` üzerindeki `file()` her dosya için yeni bir soket açar; `ModuleTransport.file` yeni bir akış açar. İkisi de baytlar için şeridin kendi bağlantısını kullanmaz.
-- WebTransport `say` bu dosyada zaman aşımına sahip değildir. Hiç gelmeyen bir cevap, oturum kaybolana kadar promise'i bekletir.
 - `infos`, başarısız bir bilgi aramasını sayfanın ömrü boyunca `null` olarak önbelleğe alır.
 - `quicVarint` 8 baytlık biçimi yazmaz, oysa `readPackets` onu okuyabilir. 1 GiB ya da daha büyük bir mesaj yanlış yazılır.
 - Oda paketi tip numaraları ve etiket numaraları sunucuyla birebir eşleşmelidir. `packets` ya da `tags`'i asla yeniden numaralandırmayın.

@@ -1,5 +1,6 @@
-import { AnsekaiError, unanswered } from "./errors.js";
+import { AnsekaiError, goesTwice, unanswered } from "./errors.js";
 import { browserModes, request, type HttpOptions } from "./http.js";
+import { Quiet } from "./network.js";
 
 export type Protocol = "http" | "websocket" | "webtransport" | "tcp" | "udp";
 export type LiveProtocol = Exclude<Protocol, "http">;
@@ -9,6 +10,7 @@ export type Call = {
   method: string; // Like auth.login
   params?: Record<string, unknown>;
   token?: string | undefined;
+  waitMs?: number; // For a call that waits less than the usual time
   lane?: string | undefined; // A road of its own, like the one of a plugin with its own settings
   onLane?: (lane: string | null) => void; // Hears which road the server named for this call
 };
@@ -32,7 +34,7 @@ function fileRoad(value: unknown): FileRoad | undefined {
 export type LiveEvents = {
   push(text: string): void;
   pushBytes?(bytes: Uint8Array): void; // A packet of the binary format of rooms
-  lost(): void;
+  lost(silent?: boolean): void; // silent: a call waited its whole time on a connection that worked a moment before, and nothing at all was heard
 };
 
 // The head of a file on a road of its own: an upload with its size, or a download with a range
@@ -48,6 +50,8 @@ export type FileMove = { signal?: AbortSignal | undefined; onProgress?: ((done: 
 export type Transport = {
   readonly protocol: Protocol;
   send(call: Call): Promise<Answer>;
+  ask?(waitMs: number): Promise<void>; // Is the server there: any answer will do, the question changes nothing and counts for no limit. Only a connection that stays open has this
+  quietMs?(): number; // How long ago the server was last heard
   close(): void;
   retire?(): void; // Another connection took over: it closes once the calls on it have their answers
   stale?(): boolean; // The server may have forgotten it, new calls go another way
@@ -91,27 +95,117 @@ type Pending = {
   timer: ReturnType<typeof setTimeout>;
 };
 
+// How long a new connection has for its first answer: short because a network that blocks it says nothing at all, but a slow one needs longer and showed so
+// while the connection opened
+export function firstWait(began: number, timeoutMs: number): number {
+  return Math.min(timeoutMs, Math.max(firstAnswerMs, Math.min(slowAnswerMs, (performance.now() - began) * 3)));
+}
+
+// A new connection carries no call before the server answered on it once: a network that swallows its packets, or a proxy that opens it, would swallow the call too
+export async function answered(transport: Transport, began: number, timeoutMs: number): Promise<Transport> {
+  try {
+    await transport.ask?.(firstWait(began, timeoutMs));
+  } catch {
+    transport.close();
+    throw new AnsekaiError("no_answer");
+  }
+
+  return transport;
+}
+
+// Ends a file that stood still for too long, its connection may be gone without a word. Any change of what state says is a move, and how long it may stand still
+// is asked each time: bytes that wait in the system or a piece that isn't whole yet move without anybody seeing it. The result stops the watch
+export function watchFile(state: () => string, stillMs: () => number, stop: () => void): () => void {
+  let seen = state();
+  let movedAt = performance.now();
+  let lookedAt = movedAt;
+
+  const timer = setInterval(() => {
+    const now = performance.now();
+    const next = state();
+
+    // A device that slept or a page in the background looks late, what came meanwhile is only seen now
+    if (next !== seen || now - lookedAt > lateLookMs) {
+      seen = next;
+      movedAt = now;
+    }
+
+    lookedAt = now;
+
+    if (now - movedAt > stillMs()) {
+      stop();
+    }
+  }, fileLookMs);
+
+  return () => clearInterval(timer);
+}
+
+// How long a file may stand still with this many bytes on the way where nobody sees them. Long, a phone may be without a network for a while in the middle of one
+// and its connection survives that
+export function stillMs(bytes: number): number {
+  return fileStillMs + Math.min(bytes, maxUnseen) / slowestRate;
+}
+
 // The calls that wait for their answers on a connection of JSON messages, each has an id and the answer names it
 export class PendingCalls {
   private readonly waiting = new Map<number, Pending>();
   private readonly timeoutMs: number;
-  private readonly silent: () => void;
+  private readonly silent: (lately: boolean) => void;
   private nextId = 1;
   private sent = 0; // Bytes given to the connection so far
-  private heardAt = 0;
+  private readonly quiet = new Quiet();
+  private times = 0; // How often the server was heard
   private left: (() => void) | null = null;
   private files = 0;
+  private asking: Promise<void> | null = null;
 
   // silent runs when nothing at all was heard while a call waited its whole time, the connection is gone without a word then
-  constructor(timeoutMs: number, silent: () => void) {
+  // lately says that the server was heard not long before the call, one that was quiet for longer was forgotten, like after a sleep of the device
+  constructor(timeoutMs: number, silent: (lately: boolean) => void) {
     this.timeoutMs = timeoutMs;
     this.silent = silent;
   }
 
   send(call: Call, write: (text: string) => void): Promise<Answer> {
     const id = this.nextId++;
-    const text = JSON.stringify({ id, method: call.method, params: call.params ?? {}, token: call.token });
-    const began = performance.now();
+
+    return this.wait(id, call.method, JSON.stringify({ id, method: call.method, params: call.params ?? {}, token: call.token }), call.waitMs ?? this.timeoutMs, write);
+  }
+
+  // A list is no call: every server says so before it looks at a module. Its answer names no call, 0 stands for it
+  ask(waitMs: number, write: (text: string) => void): Promise<void> {
+    this.asking ??= this.wait(0, "", "[]", waitMs, write)
+      .then(() => {})
+      .catch((error: unknown) => {
+        if (!(error instanceof AnsekaiError) || error.status === 0) {
+          throw error;
+        }
+      })
+      .finally(() => {
+        this.asking = null;
+      });
+
+    return this.asking;
+  }
+
+  quietMs(): number {
+    return this.quiet.ms();
+  }
+
+  // Something of the server came, or the network took something of a file
+  heard() {
+    this.quiet.heard();
+    this.times++;
+  }
+
+  // Files that move on the connection now
+  get moving(): number {
+    return this.files;
+  }
+
+  private wait(id: number, method: string, text: string, waitMs: number, write: (text: string) => void): Promise<Answer> {
+    const { times } = this;
+    const lately = this.quiet.ms() < restedMs;
 
     this.sent += new TextEncoder().encode(text).length;
 
@@ -119,14 +213,14 @@ export class PendingCalls {
 
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.settle(id)?.reject(unanswered("timeout", call.method));
+        this.settle(id)?.reject(unanswered("timeout", method));
 
-        if (this.heardAt <= began) {
-          this.silent();
+        if (this.times === times) {
+          this.silent(lately);
         }
-      }, this.timeoutMs);
+      }, waitMs);
 
-      this.waiting.set(id, { method: call.method, end, resolve, reject, timer });
+      this.waiting.set(id, { method, end, resolve, reject, timer });
       write(text);
     });
   }
@@ -135,7 +229,7 @@ export class PendingCalls {
   take(text: string): string | null {
     const message = JSON.parse(text) as { event?: string; id?: number; reply?: unknown };
 
-    this.heardAt = performance.now();
+    this.heard();
 
     if (message.event) {
       return text;
@@ -194,6 +288,52 @@ export class PendingCalls {
       this.left?.();
       this.left = null;
     }
+  }
+}
+
+// The calls to a room that wait for their replies, each has an id. One ends with its time like every other call, its connection may be gone without a word
+export class Replies {
+  private readonly waiting = new Map<number, { resolve: (body: unknown) => void; reject: (error: AnsekaiError) => void; timer: ReturnType<typeof setTimeout> }>();
+  private nextId = 0;
+
+  constructor(private readonly timeoutMs: number) {}
+
+  // send gets the id the reply will name
+  wait(send: (id: number) => void): Promise<unknown> {
+    const id = ++this.nextId;
+
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.waiting.delete(id);
+        reject(unanswered("timeout", "room.say"));
+      }, this.timeoutMs);
+
+      this.waiting.set(id, { resolve, reject, timer });
+      send(id);
+    });
+  }
+
+  take(id: number, status: number, body: { error?: string }) {
+    const entry = this.waiting.get(id);
+
+    this.waiting.delete(id);
+    clearTimeout(entry?.timer);
+
+    if (status >= 400) {
+      entry?.reject(new AnsekaiError(body.error ?? "room_error", status));
+    } else {
+      entry?.resolve(body);
+    }
+  }
+
+  // The connection ended
+  fail() {
+    for (const entry of this.waiting.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(unanswered("network_error", "room.say"));
+    }
+
+    this.waiting.clear();
   }
 }
 
@@ -294,12 +434,68 @@ export type LiveListener = {
   moved(): void; // Another connection took over, the server doesn't know the listens on it
 };
 
+const fileLookMs = 500; // How often a file is looked at
+const lateLookMs = 5000; // Looked at later than this the page or the device was asleep
+const fileStillMs = 2 * 60 * 1000; // A file that stands still for this long, and for the bytes nobody sees on top of it, is on a connection that is gone
+const maxUnseen = 1024 * 1024; // As much as a system holds for a connection that is slow
+const slowestRate = 2; // Bytes in a millisecond, 2 KB a second
+const firstAnswerMs = 2000; // How long a new connection has for its first answer at least
+const slowAnswerMs = 5000; // And at most, where the way to the server is slow
+const moveWaitMs = 250; // The calls wait this long for a road that opens, then they take the one there is
+export const restedMs = 40 * 1000; // A connection quiet for longer may have been forgotten without a word
+const leastCallMs = 2000; // A call with less time than this left isn't sent anymore, nobody could say whether it ran
+const restMs = 60 * 1000; // A road that failed or fell silent is tried again after this, what stands in works meanwhile
+const mostRests = 15; // One that falls silent again and again rests this many times as long, not longer
+const workedMs = 5 * restMs; // One that worked for this long before it fell silent counts as the first one
+export const askAgainMs = 3000; // How long a connection that was quiet has to say that it is there
+
+// Wait for something, but only this long
+async function within(done: Promise<void> | null, waitMs: number): Promise<void> {
+  if (!done || waitMs <= 0) {
+    return;
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  await Promise.race([done, new Promise<void>((resolve) => (timer = setTimeout(resolve, waitMs)))]);
+  clearTimeout(timer);
+}
+
+// The roads that failed lately, by protocol, those of a room on another server with its host
+class Rests {
+  private readonly until = new Map<string, number>();
+  private readonly silences = new Map<string, number>(); // How often in a row each of them fell silent soon after it opened
+
+  add(road: string, times = 1) {
+    this.until.set(road, performance.now() + restMs * times);
+  }
+
+  // It fell silent under a call. A network that lets a few packets through and then none does it every time, so the rest gets twice as long until one worked
+  // for long
+  silent(road: string, worked: number) {
+    const silences = worked >= workedMs ? 1 : Math.min((this.silences.get(road) ?? 0) + 1, 5);
+
+    this.silences.set(road, silences);
+    this.add(road, Math.min(2 ** (silences - 1), mostRests));
+  }
+
+  end(road: string) {
+    this.until.delete(road);
+  }
+
+  has(road: string): boolean {
+    return performance.now() < (this.until.get(road) ?? 0);
+  }
+}
+
 type Lane = {
   active: Transport;
   wanted: Protocol;
   browser: LiveProtocol[] | undefined; // What the server said a browser takes for its TCP or UDP
   moving: Promise<void> | null;
+  movingSince: number;
   opening: Promise<Transport> | null; // The connection a live module asked for
+  rests: Rests; // What fell silent under a call of it or what it can't have
   listener: LiveListener | null;
 };
 
@@ -308,14 +504,36 @@ export class Connection {
   private readonly http: Transport;
   private readonly open: Opener;
   private readonly reachable: readonly LiveProtocol[];
+  private readonly timeoutMs: number;
   private readonly lanes = new Map<string, Lane>();
   private readonly fileRoads = new Map<string, FileRoad>();
+  private readonly blocked = new Rests(); // What the network let nothing through on, for every module
+  private round = 0; // Goes up when the client closes, a road that opens after that is nobody's
 
   // A browser only reaches WebSocket, the other wishes stay wishes
-  constructor(http: Transport, open: Opener, reachable: readonly LiveProtocol[]) {
+  constructor(http: Transport, open: Opener, reachable: readonly LiveProtocol[], timeoutMs = 10000) {
     this.http = http;
     this.open = open;
     this.reachable = reachable;
+    this.timeoutMs = timeoutMs;
+  }
+
+  // Does a connection rest: it failed lately, for this module or on this network. A room on another server names its host, that one may have a port that is blocked
+  rests(module: string, road: LiveProtocol, host = ""): boolean {
+    return this.blocked.has(road) || (host !== "" && this.blocked.has(`${road} ${host}`)) || this.lane(module).rests.has(road);
+  }
+
+  // Remember why a connection failed. One that opened or should have and gave no answer is blocked by the network, no module will have it. An answer that says no
+  // is about this module alone, like its limits or a key exchange this client can't speak. there says that the server answered a moment ago, without that one that
+  // wasn't reached may be away, which says nothing about its connections
+  failed(module: string, road: LiveProtocol, error: unknown, there = true, host = "") {
+    const { code, status } = error instanceof AnsekaiError ? error : { code: "", status: 0 };
+
+    if (code === "no_answer") {
+      this.blocked.add(host === "" ? road : `${road} ${host}`);
+    } else if (there || (status !== 0 && status < 500)) {
+      this.lane(module).rests.add(road);
+    }
   }
 
   // The connection that the calls of a module use now
@@ -332,11 +550,24 @@ export class Connection {
     const module = call.method.split(".")[0] ?? "";
     const key = call.lane ?? module;
     const lane = this.lane(key);
+    const began = performance.now();
 
-    await lane.moving;
+    await this.soon(lane);
 
     if (lane.active.stale?.()) {
       this.drop(key);
+    }
+
+    // A connection may be gone without a word, like after a sleep of the device or on another network: a write isn't given to one that was quiet for long and
+    // doesn't answer
+    const quiet = lane.active;
+
+    if (quiet.ask && !goesTwice(call.method) && (quiet.quietMs?.() ?? 0) > restedMs) {
+      await quiet.ask(Math.min(this.timeoutMs, askAgainMs)).catch(() => {
+        if (lane.active === quiet) {
+          this.drop(key);
+        }
+      });
     }
 
     const used = lane.active.protocol;
@@ -361,14 +592,17 @@ export class Connection {
         const road = this.lane(target);
 
         call.onLane?.(error.lane ?? null);
-        this.follow(road, target, wanted, error.browser);
+        this.follow(road, target, wanted, error.browser, error.code === "wrong_connection" ? used : undefined);
 
         // A module that only takes its own connection refused this one, the same call goes once more on the road it moved to
         if (error.code === "wrong_connection" && !again) {
-          await road.moving;
+          // The road that opens for it is part of its time
+          await within(road.moving, began + this.timeoutMs - performance.now());
 
-          if (road.active.protocol !== used) {
-            return this.send({ ...call, lane: error.lane }, true);
+          const left = began + this.timeoutMs - performance.now();
+
+          if (road.active.protocol !== used && left >= Math.min(leastCallMs, this.timeoutMs / 4)) {
+            return this.send({ ...call, lane: error.lane, waitMs: left }, true);
           }
         }
       }
@@ -377,11 +611,11 @@ export class Connection {
     }
   }
 
-  // The connection a module uses now, once a move that runs is over
+  // The connection a module uses now, once a move that runs is over or takes too long
   async transportOf(module: string): Promise<Transport> {
     const lane = this.lane(module);
 
-    await lane.moving;
+    await this.soon(lane);
     return lane.active;
   }
 
@@ -403,8 +637,8 @@ export class Connection {
     }
   }
 
-  // Put a module on a connection that hears changes, it stays there until release
-  async live(module: string, listener: LiveListener): Promise<void> {
+  // Put a module on a connection that hears changes, it stays there until release. True when a new one was opened for it
+  async live(module: string, listener: LiveListener): Promise<boolean> {
     const lane = this.lane(module);
 
     lane.listener = listener;
@@ -412,10 +646,10 @@ export class Connection {
     await lane.moving;
 
     if (lane.active.listen && !lane.active.stale?.()) {
-      return;
+      return false;
     }
 
-    const roads = lane.wanted !== "http" ? this.roads(lane.wanted, lane.browser) : [];
+    const roads = lane.wanted !== "http" ? this.roads(lane, lane.wanted, true) : [];
     const wanted = roads.length > 0 ? roads : this.reachable.includes("websocket") ? (["websocket"] as LiveProtocol[]) : [];
 
     if (wanted.length === 0) {
@@ -423,7 +657,7 @@ export class Connection {
     }
 
     // One at a time, a module that let go and came back meanwhile takes the one that is on its way
-    lane.opening ??= this.openFirst(wanted, module).finally(() => {
+    lane.opening ??= this.openFirst(lane, wanted, module, false).finally(() => {
       lane.opening = null;
     });
 
@@ -438,6 +672,7 @@ export class Connection {
     }
 
     this.replace(lane, opened);
+    return true;
   }
 
   // Leave the connection that hears changes
@@ -461,26 +696,39 @@ export class Connection {
     let lane = this.lanes.get(module);
 
     if (!lane) {
-      lane = { active: this.http, wanted: "http", browser: undefined, moving: null, opening: null, listener: null };
+      lane = { active: this.http, wanted: "http", browser: undefined, moving: null, movingSince: 0, opening: null, rests: new Rests(), listener: null };
       this.lanes.set(module, lane);
     }
 
     return lane;
   }
 
-  // Where this client can go for a wish, in order: WebTransport has the WebSocket behind it, a browser takes what the server named for TCP or UDP
-  private roads(protocol: LiveProtocol, browser: LiveProtocol[] | undefined): LiveProtocol[] {
-    const roads: LiveProtocol[] = this.reachable.includes(protocol) ? [protocol] : (protocol === "tcp" || protocol === "udp") ? (browser ?? []) : [];
+  // Wait for a road that opens, but not for long: a network that blocks it doesn't hold up the calls
+  private async soon(lane: Lane): Promise<void> {
+    await within(lane.moving, lane.movingSince + moveWaitMs - performance.now());
+  }
 
-    if (protocol === "webtransport") {
+  // Where this client can go for a wish, in order: WebTransport has the WebSocket behind it, a browser takes what the server named for TCP or UDP
+  // and Node the same where the network blocks those. What failed lately is left out, or goes last when the call has no other way
+  private roads(lane: Lane, protocol: LiveProtocol, needed = false): LiveProtocol[] {
+    const roads: LiveProtocol[] = [protocol];
+
+    if (protocol === "tcp" || protocol === "udp") {
+      roads.push(...(lane.browser ?? (this.reachable.includes(protocol) ? (["websocket"] as LiveProtocol[]) : [])));
+    } else {
       roads.push("websocket");
     }
 
-    return [...new Set(roads)].filter((road) => this.reachable.includes(road));
+    const open = [...new Set(roads)].filter((road) => this.reachable.includes(road));
+    const rests = (road: LiveProtocol) => this.blocked.has(road) || lane.rests.has(road);
+
+    return [...open.filter((road) => !rests(road)), ...(needed ? open.filter(rests) : [])];
   }
 
   // The first road that opens, one that fails gives its place to the next
-  private async openFirst(roads: LiveProtocol[], module: string): Promise<Transport> {
+  // there says that the server answered a moment ago
+  private async openFirst(lane: Lane, roads: LiveProtocol[], module: string, there: boolean): Promise<Transport> {
+    const { round } = this;
     let failure: unknown = new AnsekaiError("network_error");
 
     for (const road of roads) {
@@ -488,10 +736,32 @@ export class Connection {
         continue;
       }
 
+      // The road that stands in already goes on
+      if (road === lane.active.protocol && !lane.active.stale?.()) {
+        return lane.active;
+      }
+
       try {
-        return await this.open(road, module);
+        const opened = await this.open(road, module);
+
+        // The client closed meanwhile, nobody would close this one
+        if (round !== this.round) {
+          opened.close();
+          throw new AnsekaiError("aborted");
+        }
+
+        this.blocked.end(road);
+        lane.rests.end(road);
+
+        return opened;
       } catch (error) {
         failure = error;
+
+        if (round !== this.round) {
+          break;
+        }
+
+        this.failed(module, road, error, there);
       }
     }
 
@@ -499,7 +769,8 @@ export class Connection {
   }
 
   // A failed move changes nothing, the current connection keeps working
-  private follow(lane: Lane, module: string, protocol: Protocol, browser?: LiveProtocol[]) {
+  // refused is the connection the module didn't take a call on, it needs another one then
+  private follow(lane: Lane, module: string, protocol: Protocol, browser?: LiveProtocol[], refused?: Protocol) {
     lane.wanted = protocol;
     lane.browser = browser ?? lane.browser;
 
@@ -516,17 +787,20 @@ export class Connection {
       return;
     }
 
-    const roads = this.roads(protocol, lane.browser);
+    const roads = this.roads(lane, protocol, refused !== undefined).filter((road) => road !== refused);
 
     // Already on the best road this client has for the wish, or on none it can reach
     if (roads.length === 0 || roads[0] === lane.active.protocol) {
       return;
     }
 
-    lane.moving = this.openFirst(roads, module)
+    lane.movingSince = performance.now();
+    lane.moving = this.openFirst(lane, roads, module, true)
       .then((transport) => {
-        this.replace(lane, transport);
-        lane.listener?.moved();
+        if (transport !== lane.active) {
+          this.replace(lane, transport);
+          lane.listener?.moved();
+        }
       })
       .catch(() => {})
       .finally(() => {
@@ -554,9 +828,19 @@ export class Connection {
       }
     }
 
+    const openedAt = performance.now();
+    let counted = false;
+
     transport.listen?.({
       push: (text) => lane.listener?.push(text),
-      lost: () => {
+      lost: (silent) => {
+        // A call waited in vain on it. The next one like it may open and fall silent again, so it rests and no more calls than one a while get lost there
+        // However many calls waited, it is one connection
+        if (silent && !counted) {
+          counted = true;
+          lane.rests.silent(transport.protocol, performance.now() - openedAt - (transport.quietMs?.() ?? 0));
+        }
+
         if (lane.active === transport) {
           lane.active = this.http;
           lane.listener?.lost();
@@ -566,6 +850,8 @@ export class Connection {
   }
 
   close() {
+    this.round++;
+
     for (const lane of this.lanes.values()) {
       const old = lane.active;
 

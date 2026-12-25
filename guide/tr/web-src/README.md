@@ -64,6 +64,7 @@ Bölüm 1 [part-1.md](./part-1.md), bölüm 2 [part-2.md](./part-2.md).
 | `src/storage.ts` | oturumun kaydedildiği yer | [bölüm 1](./part-1.md#srcstoragets--oturumun-kaydedildiği-yer-dosyalar-modülü-değil) |
 | `src/timeline.ts` | anlık görüntüler arasında yumuşak çizim | [bölüm 1](./part-1.md#srctimelinets--anlık-görüntüler-arasında-yumuşak-çizim) |
 | `src/transport.ts` | `Call`, `Answer`, `Transport`, HTTP yolu, `Connection` | [bölüm 2](./part-2.md#ansekaisdkswebsrctransportts--ortak-tipler-http-yolu-ve-modül-başına-connection) |
+| `src/network.ts` | birinin bu ağda ne kadar önce duyulduğu | [bölüm 2](./part-2.md#ansekaisdkswebsrcnetworkts--birinin-ne-kadar-önce-duyulduğu) |
 | `src/websocket.ts` | WebSocket yolu ve tek dosyalık soketler | [bölüm 2](./part-2.md#ansekaisdkswebsrcwebsocketts--websocket-yolu-ve-tek-dosyalık-soketler) |
 | `src/webtransport.ts` | oda, modül ve dosya için WebTransport yolu | [bölüm 2](./part-2.md#ansekaisdkswebsrcwebtransportts--odalar-modüller-ve-dosyalar-için-webtransport) |
 | `src/wire.ts` | odaların ikili formatı, `Vector3` | [bölüm 2](./part-2.md#ansekaisdkswebsrcwirets--odaların-ikili-formatı) |

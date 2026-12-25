@@ -58,7 +58,14 @@ class FileSocket extends EventTarget {
 
   send(data) {
     if (typeof data === "string") {
+      // The question whether a WebSocket gets through at all
+      if (data === "[]") {
+        FileSocket.all.splice(FileSocket.all.indexOf(this), 1);
+        queueMicrotask(() => this.dispatchEvent(new MessageEvent("message", { data: '{"status":400,"headers":{},"body":{"error":"bad_request"}}' })));
+      }
+
       this.size = JSON.parse(data).size;
+
       return;
     }
 

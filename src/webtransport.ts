@@ -1,7 +1,7 @@
 import { AnsekaiError, unanswered } from "./errors.js";
 import { request, type HttpOptions } from "./http.js";
 import { readMessage } from "./listeners.js";
-import { maxMessage, PendingCalls, pieces, type Answer, type Call, type FileHead, type FileMove, type FileReply, type LiveEvents, type Transport } from "./transport.js";
+import { answered, askAgainMs, maxMessage, PendingCalls, pieces, Replies, restedMs, stillMs, watchFile, type Answer, type Call, type FileHead, type FileMove, type FileReply, type LiveEvents, type Transport } from "./transport.js";
 import { packets, WireReader, WireWriter } from "./wire.js";
 
 // WebTransport for rooms in a browser: one stream for what must arrive, datagrams for the state and the pings
@@ -13,7 +13,6 @@ export type WebTransportInfo = { port: number; certificateHash: string | null };
 
 export type WebTransportEvents = { packet(bytes: Uint8Array): void; lost(): void };
 
-type Waiting = { resolve: (body: unknown) => void; reject: (error: AnsekaiError) => void };
 
 export type WebTransportPipe = {
   say(type: string, data?: unknown): Promise<unknown>;
@@ -68,7 +67,7 @@ async function connect(url: string, info: WebTransportInfo, timeoutMs: number): 
     await Promise.race([
       transport.ready,
       new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new AnsekaiError("timeout")), timeoutMs);
+        timer = setTimeout(() => reject(new AnsekaiError("no_answer")), timeoutMs);
       }),
     ]);
   } catch (error) {
@@ -130,13 +129,12 @@ async function readPackets(readable: ReadableStream<Uint8Array>, take: (packet: 
 }
 
 // Open a session to the room
-export async function openWebTransport(url: string, info: WebTransportInfo, events: WebTransportEvents, timeoutMs: number): Promise<WebTransportPipe> {
+export async function openWebTransport(url: string, info: WebTransportInfo, events: WebTransportEvents, timeoutMs: number, callMs = 10000): Promise<WebTransportPipe> {
   const transport = await connect(url, info, timeoutMs);
   const stream = await transport.createBidirectionalStream();
   const writer = stream.writable.getWriter();
   const datagrams = transport.datagrams.writable.getWriter();
-  const waiting = new Map<number, Waiting>();
-  let nextId = 0;
+  const replies = new Replies(callMs);
   let open = true;
 
   const lost = () => {
@@ -146,11 +144,7 @@ export async function openWebTransport(url: string, info: WebTransportInfo, even
 
     open = false;
 
-    for (const entry of waiting.values()) {
-      entry.reject(unanswered("network_error", "room.say"));
-    }
-
-    waiting.clear();
+    replies.fail();
     transport.close();
     events.lost();
   };
@@ -167,16 +161,8 @@ export async function openWebTransport(url: string, info: WebTransportInfo, even
 
     const id = reader.varint();
     const status = reader.varint();
-    const body = (reader.value() ?? {}) as { error?: string };
-    const entry = waiting.get(id);
 
-    waiting.delete(id);
-
-    if (status >= 400) {
-      entry?.reject(new AnsekaiError(body.error ?? "room_error", status));
-    } else {
-      entry?.resolve(body);
-    }
+    replies.take(id, status, (reader.value() ?? {}) as { error?: string });
   };
 
   void readPackets(stream.readable, take).then(lost);
@@ -227,12 +213,7 @@ export async function openWebTransport(url: string, info: WebTransportInfo, even
         return Promise.reject(new AnsekaiError("room_not_found"));
       }
 
-      const id = ++nextId;
-
-      return new Promise((resolve, reject) => {
-        waiting.set(id, { resolve, reject });
-        onStream(new WireWriter().byte(packets.call).varint(id).text(type).value(data).bytes());
-      });
+      return replies.wait((id) => onStream(new WireWriter().byte(packets.call).varint(id).text(type).value(data).bytes()));
     },
     input: (data) => onDatagram(new WireWriter().byte(packets.input).value(data).bytes()),
     raw: (bytes) => onDatagram(bytes),
@@ -240,6 +221,7 @@ export async function openWebTransport(url: string, info: WebTransportInfo, even
     ack: (seq) => onDatagram(new WireWriter().byte(packets.ack).varint(seq).bytes()),
     close() {
       open = false;
+      replies.fail();
       transport.close();
     },
   };
@@ -260,10 +242,10 @@ class ModuleTransport implements Transport {
     private readonly session: WebTransport,
     private readonly writer: WritableStreamDefaultWriter<Uint8Array>,
     readable: ReadableStream<Uint8Array>,
-    timeoutMs: number,
+    private readonly timeoutMs: number,
   ) {
-    this.calls = new PendingCalls(timeoutMs, () => {
-      this.events?.lost();
+    this.calls = new PendingCalls(timeoutMs, (lately) => {
+      this.events?.lost(lately);
       this.retire();
     });
 
@@ -283,17 +265,42 @@ class ModuleTransport implements Transport {
       return Promise.reject(new AnsekaiError("network_error"));
     }
 
-    return this.calls.send(call, (text) => {
-      const bytes = textEncoder.encode(text);
+    return this.calls.send(call, (text) => this.write(text));
+  }
 
-      void this.writer.write(concat(quicVarint(bytes.length), bytes)).catch(() => this.lost());
-    });
+  ask(waitMs: number): Promise<void> {
+    if (!this.open) {
+      return Promise.reject(new AnsekaiError("network_error"));
+    }
+
+    return this.calls.ask(waitMs, (text) => this.write(text));
+  }
+
+  quietMs(): number {
+    return this.calls.quietMs();
+  }
+
+  private write(text: string) {
+    const bytes = textEncoder.encode(text);
+
+    void this.writer.write(concat(quicVarint(bytes.length), bytes)).catch(() => this.lost());
   }
 
   // A file takes a stream of its own in the same session: a zero byte, its head, then its bytes, flow control of QUIC keeps the pace
   async file(head: FileHead, body: Blob | null, move: FileMove): Promise<FileReply> {
     if (!this.open) {
       throw new AnsekaiError("network_error");
+    }
+
+    // A session that was quiet for long may be gone without a word, a file isn't given to one that doesn't answer. While another one moves nobody asks: its bytes
+    // show that the session is there, and an answer would have to wait behind them
+    if (this.calls.moving === 0 && this.quietMs() > restedMs) {
+      await this.ask(askAgainMs).catch(() => {
+        // The question let the session go already, what still waits on it may end first
+        if (!this.open || this.quietMs() > askAgainMs) {
+          throw new AnsekaiError("network_error");
+        }
+      });
     }
 
     const ended = this.calls.file();
@@ -316,6 +323,18 @@ class ModuleTransport implements Transport {
     };
 
     let whole = false; // Its last byte left, the server may have the file from here on
+    let sent = 0;
+    let got = 0;
+    let answeredYet = false;
+    let gone = false;
+    const still = watchFile(
+      () => `${sent} ${got} ${answeredYet}`,
+      () => (!body && !answeredYet && this.calls.moving <= 1 ? this.timeoutMs : stillMs(answeredYet ? 0 : sent)),
+      () => {
+        gone = true;
+        aborted();
+      },
+    );
 
     move.signal?.addEventListener("abort", aborted, { once: true });
 
@@ -323,10 +342,9 @@ class ModuleTransport implements Transport {
       await writer.write(concat(Uint8Array.of(0), concat(quicVarint(text.length), text)));
 
       if (body) {
-        let sent = 0;
-
         for await (const piece of pieces(body, 64 * 1024)) {
           await writer.write(piece);
+          this.calls.heard();
           sent += piece.length;
           move.onProgress?.(sent, body.size);
         }
@@ -339,12 +357,13 @@ class ModuleTransport implements Transport {
       let pending = new Uint8Array(0);
       let reply: (Omit<FileReply, "bytes"> & { length?: number }) | null = null;
       const received: Uint8Array[] = [];
-      let got = 0;
 
       for (;;) {
         const { value, done } = await reader.read();
 
         if (value) {
+          this.calls.heard();
+
           if (reply) {
             received.push(value);
             got += value.length;
@@ -371,6 +390,7 @@ class ModuleTransport implements Transport {
                 pending = pending.slice(size + length);
                 received.push(pending);
                 got = pending.length;
+                answeredYet = true;
               }
             }
           }
@@ -399,8 +419,9 @@ class ModuleTransport implements Transport {
 
       return { status: reply.status, headers: reply.headers ?? {}, body: reply.body, bytes };
     } catch (error) {
-      throw move.signal?.aborted ? new AnsekaiError("aborted") : unanswered("network_error", `storage.${head.method}`, whole);
+      throw move.signal?.aborted ? new AnsekaiError("aborted") : unanswered(gone ? "timeout" : "network_error", `storage.${head.method}`, whole);
     } finally {
+      still();
       move.signal?.removeEventListener("abort", aborted);
     }
   }
@@ -438,7 +459,11 @@ function infoOf(http: HttpOptions): Promise<WebTransportInfo | null> {
   if (!info) {
     info = request<{ webtransport: WebTransportInfo | null }>(http, "/api/link/webtransport", { method: "GET" })
       .then((answer) => answer.webtransport)
-      .catch(() => null);
+      .catch(() => {
+        // The server was away for a moment, the next one asks again
+        infos.delete(http.url);
+        return null;
+      });
     infos.set(http.url, info);
   }
 
@@ -454,8 +479,9 @@ export async function openModules(http: HttpOptions, module: string): Promise<Tr
   }
 
   const query = new URLSearchParams({ key: http.gameKey, module });
+  const began = performance.now();
   const session = await connect(`https://${new URL(http.url).hostname}:${info.port}/api/webtransport?${query}`, info, http.timeoutMs);
   const stream = await session.createBidirectionalStream();
 
-  return new ModuleTransport(session, stream.writable.getWriter(), stream.readable, http.timeoutMs);
+  return answered(new ModuleTransport(session, stream.writable.getWriter(), stream.readable, http.timeoutMs), began, http.timeoutMs);
 }

@@ -60,14 +60,8 @@ export class Ansekai {
         return openSocket(http, module);
       }
 
-      // A network that blocks UDP keeps the WebSocket behind it, WebTransport isn't tried again by this client
       if (protocol === "webtransport") {
-        try {
-          return await openModules(http, module);
-        } catch (error) {
-          reachable.splice(reachable.indexOf("webtransport"), 1);
-          throw error;
-        }
+        return openModules(http, module);
       }
 
       const { openLink } = await import(/* webpackIgnore: true */ /* @vite-ignore */ "./link.js");
@@ -86,7 +80,7 @@ export class Ansekai {
       reachable.push("tcp", "udp");
     }
 
-    this.connection = new Connection(httpTransport(http), open, reachable);
+    this.connection = new Connection(httpTransport(http), open, reachable, http.timeoutMs);
     this.auth = new Auth(this.connection, options.gameKey, storage);
     this.data = new Data(this.auth);
     this.realtime = new Realtime(this.connection, this.auth);
@@ -94,7 +88,7 @@ export class Ansekai {
     this.storage = new Storage(http, this.auth, this.connection);
     this.cache = new Cache(this.auth);
     this.content = new Content(http);
-    this.rooms = new Rooms(http, this.auth);
+    this.rooms = new Rooms(http, this.auth, this.connection);
   }
 
   // The connection that the calls of auth use now

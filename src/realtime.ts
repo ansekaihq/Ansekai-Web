@@ -34,6 +34,7 @@ const pingMs = 20000;
 const udpPingMs = 5000; // A lost change has no other way to show up, and a router forgets a quiet road
 const firstRetryMs = 1000;
 const lastRetryMs = 30000;
+const steadyMs = 10000; // A connection that carried what the game hears for this long was a good one, the wait after it is short again
 
 // Is the path the same as the watched one or under it, the empty path watches everything
 function covers(watched: string, path: string) {
@@ -50,12 +51,17 @@ export class Realtime {
   private pinger: ReturnType<typeof setInterval> | null = null;
   private retry: ReturnType<typeof setTimeout> | null = null;
   private retryMs = firstRetryMs;
+  private workedAt: number | null = null; // When the first path of this connection was heard, null before that
+  private pingEvery = 0;
   private connecting: Promise<void> | null = null;
 
   private readonly listener: LiveListener = {
     push: (text) => this.deliver(JSON.parse(text) as RealtimeChange),
     lost: () => this.reconnect(),
-    moved: () => void this.refresh().catch(() => this.reconnect()),
+    moved: () => {
+      this.startPing();
+      void this.refresh().catch(() => this.reconnect());
+    },
   };
 
   constructor(connection: Connection, auth: Auth) {
@@ -150,9 +156,13 @@ export class Realtime {
     const { round } = this;
     const connecting = this.connection
       .live(module, this.listener)
-      .then(() => {
+      .then((opened) => {
         if (round === this.round) {
-          this.retryMs = firstRetryMs;
+          // Another path on the connection that is there says nothing about how long that one works
+          if (opened) {
+            this.workedAt = null;
+          }
+
           this.startPing();
         }
       })
@@ -167,12 +177,20 @@ export class Realtime {
     return connecting;
   }
 
+  // How often depends on the road, which may be another one after a while
   private startPing() {
-    if (this.pinger) {
+    const every = this.connection.protocolOf(module) === "udp" ? udpPingMs : pingMs;
+
+    if (this.pinger && this.pingEvery === every) {
       return;
     }
 
-    this.pinger = setInterval(() => void this.ping(), this.connection.protocolOf(module) === "udp" ? udpPingMs : pingMs);
+    if (this.pinger) {
+      clearInterval(this.pinger);
+    }
+
+    this.pingEvery = every;
+    this.pinger = setInterval(() => void this.ping(), every);
 
     // A quiet subscription must not keep Node alive by itself
     (this.pinger as { unref?: () => void }).unref?.();
@@ -257,6 +275,8 @@ export class Realtime {
     const { revision } = page;
     const present = new Set<string>();
 
+    this.workedAt ??= performance.now();
+
     for (;;) {
       if (over()) {
         return;
@@ -331,11 +351,18 @@ export class Realtime {
     this.connection.release(module);
   }
 
-  // Waits longer after every failure, a server that comes back isn't hit by all clients at once
+  // Waits longer every time, a server that comes back isn't hit by all clients at once and one that lets each connection go isn't asked without an end
+  // Only a connection that worked for a while starts the wait over
   private reconnect() {
     if (this.retry || this.watches.size === 0) {
       return;
     }
+
+    if (this.workedAt !== null && performance.now() - this.workedAt >= steadyMs) {
+      this.retryMs = firstRetryMs;
+    }
+
+    this.workedAt = null;
 
     const wait = this.retryMs * (0.5 + Math.random() / 2);
 

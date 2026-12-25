@@ -1,8 +1,8 @@
 import type { Auth } from "./auth.js";
-import { AnsekaiError, unanswered } from "./errors.js";
+import { AnsekaiError } from "./errors.js";
 import { locate, request, serverAddress, type HttpOptions } from "./http.js";
 import { readMessage, tell } from "./listeners.js";
-import type { Transport } from "./transport.js";
+import { Replies, type Connection, type LiveProtocol, type Transport } from "./transport.js";
 import { openWebTransport, webTransportAvailable, type WebTransportInfo } from "./webtransport.js";
 import { Timeline, lerp } from "./timeline.js";
 import { packets, Vector3, WireReader, WireWriter } from "./wire.js";
@@ -79,6 +79,9 @@ export type RoomConnection = {
   keyExchange: string;
 };
 
+// One of the connections a room is tried on, silent hears that nobody answered there
+type Way = ((events: PipeEvents) => Promise<Pipe>) & { silent?: () => void };
+
 // The line between a player and its room, a WebSocket or a link of TCP or UDP
 type Pipe = {
   readonly protocol: "websocket" | "webtransport" | "tcp" | "udp";
@@ -97,6 +100,8 @@ const pingRounds = 3;
 const pingWaitMs = 3000; // A server that needs longer is no close one
 const maxRegions = 32; // Regions whose servers are pinged, a game has a few
 const webTransportTimeoutMs = 4000; // A network that blocks UDP takes the WebSocket after this
+const helloMs = 4000; // The same for a link that opened: how long it has for the answer to the hello
+const lastHelloMs = 10000; // How long the last connection of them has to open, and then to answer the hello
 const clockSmoothing = 0.2; // How much one ping of the room moves the clock
 const defaultDelay = 0.1; // Seconds behind the server that other players are drawn, the server allows a shot this far back
 const inNode = typeof process !== "undefined" && process.versions?.node !== undefined;
@@ -133,11 +138,8 @@ function localSeconds(): number {
   return (performance.timeOrigin + performance.now()) / 1000;
 }
 
-type Waiting = { resolve: (body: unknown) => void; reject: (error: AnsekaiError) => void };
-
-function socketPipe(socket: WebSocket, events: PipeEvents): Pipe {
-  const waiting = new Map<number, Waiting>();
-  let nextId = 0;
+function socketPipe(socket: WebSocket, events: PipeEvents, timeoutMs: number): Pipe {
+  const replies = new Replies(timeoutMs);
 
   const take = (text: string) => {
     const message = JSON.parse(text) as { id?: number; reply?: { status: number; body: { error?: string } } };
@@ -147,25 +149,13 @@ function socketPipe(socket: WebSocket, events: PipeEvents): Pipe {
       return;
     }
 
-    const entry = waiting.get(message.id);
-
-    waiting.delete(message.id);
-
-    if (message.reply.status >= 400) {
-      entry?.reject(new AnsekaiError(message.reply.body.error ?? "room_error", message.reply.status));
-    } else {
-      entry?.resolve(message.reply.body);
-    }
+    replies.take(message.id, message.reply.status, message.reply.body);
   };
 
   socket.addEventListener("message", (event) => readMessage(() => take(String(event.data))));
 
   socket.addEventListener("close", () => {
-    for (const entry of waiting.values()) {
-      entry.reject(unanswered("network_error", "room.say"));
-    }
-
-    waiting.clear();
+    replies.fail();
     events.lost();
   });
 
@@ -177,12 +167,7 @@ function socketPipe(socket: WebSocket, events: PipeEvents): Pipe {
         return Promise.reject(new AnsekaiError("room_not_found"));
       }
 
-      const id = ++nextId;
-
-      return new Promise((resolve, reject) => {
-        waiting.set(id, { resolve, reject });
-        socket.send(JSON.stringify({ id, type, ...(data === undefined ? {} : { data }) }));
-      });
+      return replies.wait((id) => socket.send(JSON.stringify({ id, type, ...(data === undefined ? {} : { data }) })));
     },
     input: (data) => void pipe.say("message", data).catch(() => {}),
     pong: (time) => void pipe.say("pong", { time }).catch(() => {}),
@@ -201,18 +186,9 @@ function readReply(bytes: Uint8Array): { id: number; status: number; body: { err
   return { id: reader.varint(), status: reader.varint(), body: (reader.value() ?? {}) as { error?: string } };
 }
 
-function settle(entry: Waiting | undefined, reply: { status: number; body: { error?: string } }) {
-  if (reply.status >= 400) {
-    entry?.reject(new AnsekaiError(reply.body.error ?? "room_error", reply.status));
-  } else {
-    entry?.resolve(reply.body);
-  }
-}
-
 // The same WebSocket in binary frames, a call has an id and the reply names it
-function binarySocketPipe(socket: WebSocket, events: PipeEvents): Pipe {
-  const waiting = new Map<number, Waiting>();
-  let nextId = 0;
+function binarySocketPipe(socket: WebSocket, events: PipeEvents, timeoutMs: number): Pipe {
+  const replies = new Replies(timeoutMs);
 
   const take = (data: string | ArrayBuffer) => {
     if (typeof data === "string") {
@@ -227,22 +203,16 @@ function binarySocketPipe(socket: WebSocket, events: PipeEvents): Pipe {
       return;
     }
 
-    const reply = readReply(bytes);
-    const entry = waiting.get(reply.id);
+    const { id, status, body } = readReply(bytes);
 
-    waiting.delete(reply.id);
-    settle(entry, reply);
+    replies.take(id, status, body);
   };
 
   socket.binaryType = "arraybuffer";
   socket.addEventListener("message", (event) => readMessage(() => take(event.data as string | ArrayBuffer)));
 
   socket.addEventListener("close", () => {
-    for (const entry of waiting.values()) {
-      entry.reject(unanswered("network_error", "room.say"));
-    }
-
-    waiting.clear();
+    replies.fail();
     events.lost();
   });
 
@@ -260,12 +230,7 @@ function binarySocketPipe(socket: WebSocket, events: PipeEvents): Pipe {
         return Promise.reject(new AnsekaiError("room_not_found"));
       }
 
-      const id = ++nextId;
-
-      return new Promise((resolve, reject) => {
-        waiting.set(id, { resolve, reject });
-        send(new WireWriter().byte(packets.call).varint(id).text(type).value(data).bytes());
-      });
+      return replies.wait((id) => send(new WireWriter().byte(packets.call).varint(id).text(type).value(data).bytes()));
     },
     input: (data) => send(new WireWriter().byte(packets.input).value(data).bytes()),
     raw: (bytes) => send(bytes),
@@ -289,7 +254,11 @@ function linkPipe(link: Transport, events: PipeEvents, format: RoomFormat): Pipe
         const id = ++nextId;
         const reply = readReply(await link.sendBytes!(new WireWriter().byte(packets.call).varint(id).text(type).value(data).bytes()));
 
-        return new Promise((resolve, reject) => settle({ resolve, reject }, reply));
+        if (reply.status >= 400) {
+          throw new AnsekaiError(reply.body.error ?? "room_error", reply.status);
+        }
+
+        return reply.body;
       },
       input: (data) => send(new WireWriter().byte(packets.input).value(data).bytes()),
       raw: (bytes) => send(bytes),
@@ -473,24 +442,59 @@ export class Room<Message = unknown> {
     this.end();
   }
 
-  // The rooms module gives the connection, the first message lets the room reach this player
-  async attach(open: (events: PipeEvents) => Promise<Pipe>): Promise<void> {
-    this.pipe = await open({
-      push: (text) => this.receive(text),
-      packet: (bytes) => this.receivePacket(bytes),
-      lost: () => {
-        if (!this.ended) {
-          this.ended = true;
-          tell(this.listeners.lost);
-        }
-      },
-    });
+  // The rooms module gives the connections to try, the first message lets the room reach this player. A network that blocks TCP, UDP or WebTransport
+  // may let it open and swallow what goes on it, so one stays once the room answered on it and the next takes its place otherwise
+  async attach(...ways: Way[]): Promise<void> {
+    for (const [index, open] of ways.entries()) {
+      const last = index === ways.length - 1;
+      let joined = false;
+      let left = false;
+      let pipe: Pipe | null = null;
+      let timer: ReturnType<typeof setTimeout> | undefined;
 
-    try {
-      this.players = ((await this.say("hello")) as { players: string[] }).players;
-    } catch (error) {
-      // Whether the room heard it or not, this player isn't in it without the connection
-      throw error instanceof AnsekaiError && error.code === "connection_lost" ? new AnsekaiError("network_error") : error;
+      try {
+        pipe = await open({
+          push: (text) => void (left || this.receive(text)),
+          packet: (bytes) => void (left || this.receivePacket(bytes)),
+          lost: () => {
+            if (!this.ended && !left && (joined || last)) {
+              this.ended = true;
+              tell(this.listeners.lost);
+            }
+          },
+        });
+        this.pipe = pipe;
+
+        const late = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new AnsekaiError("timeout")), last ? lastHelloMs : helloMs);
+        });
+
+        this.players = ((await Promise.race([this.say("hello"), late])) as { players: string[] }).players;
+        joined = true;
+
+        return;
+      } catch (error) {
+        left = true;
+        this.pipe = null;
+        pipe?.close();
+
+        const status = error instanceof AnsekaiError ? error.status : 0;
+
+        // A server that refused this one is there, a connection that opened or should have and gave no answer is blocked
+        if (status === 0 && (pipe || (error instanceof AnsekaiError && error.code === "no_answer"))) {
+          open.silent?.();
+        }
+
+        // A room that refuses this player does it on every connection, a connection that isn't to be had says nothing about the next one
+        if (last || (pipe && status !== 0)) {
+          // Whether the room heard it or not, this player isn't in it without the connection
+          const code = error instanceof AnsekaiError ? error.code : "";
+
+          throw code === "connection_lost" ? new AnsekaiError("network_error") : code === "no_answer" ? new AnsekaiError("timeout") : error;
+        }
+      } finally {
+        clearTimeout(timer);
+      }
     }
   }
 
@@ -771,11 +775,13 @@ export class Room<Message = unknown> {
 export class Rooms {
   private readonly http: HttpOptions;
   private readonly auth: Auth;
+  private readonly connection: Connection;
   private waits = 0; // A player has one place in line, the newest wait owns it
 
-  constructor(http: HttpOptions, auth: Auth) {
+  constructor(http: HttpOptions, auth: Auth, connection: Connection) {
     this.http = http;
     this.auth = auth;
+    this.connection = connection;
   }
 
   // The newest open room that code, matching or the player itself sent this player to, null when there is none
@@ -902,42 +908,70 @@ export class Rooms {
     // A room on another server is reached there with its ticket, the calls of the game stay at its home
     const target: HttpOptions = server ? { ...this.http, url: server, fixed: true, located: Promise.resolve() } : this.http;
 
-    await room.attach(async (events) => {
-      const { mode, keyExchange, encryption } = answer.room.connection;
+    const { mode, keyExchange, encryption } = answer.room.connection;
+    const ways: Way[] = [];
+    let first: string | null = answer.ticket;
 
-      // Node speaks TCP and UDP with the keys of TLS, anything else takes the WebSocket that every room has
-      if ((mode === "tcp" || mode === "udp") && inNode && keyExchange === "tls") {
-        const { openSession, linkCipher } = await import(/* webpackIgnore: true */ /* @vite-ignore */ "./link.js");
+    // A ticket opens one connection, the next one takes a new one
+    const ticket = async () => {
+      const given = first ?? ((await this.call("/api/rooms/join", { room: roomId })) as { ticket: string }).ticket;
 
-        if (linkCipher(encryption)) {
-          return linkPipe(await openSession(target, mode, "/api/rooms/link", { ticket: answer.ticket }), events, format);
-        }
+      first = null;
+
+      return given;
+    };
+
+    // Node speaks TCP and UDP with the keys of TLS
+    if ((mode === "tcp" || mode === "udp") && inNode && keyExchange === "tls") {
+      const { openSession, linkCipher } = await import(/* webpackIgnore: true */ /* @vite-ignore */ "./link.js");
+
+      if (linkCipher(encryption)) {
+        ways.push(async (events) => linkPipe(await openSession(target, mode, "/api/rooms/link", { ticket: await ticket() }), events, format));
       }
+    }
 
-      let ticket = answer.ticket;
+    // A browser takes WebTransport when the template asks for it
+    const { webtransport } = answer;
 
-      // A browser takes WebTransport when the template asks for it, a network that blocks UDP falls back to the WebSocket with a new ticket
-      if (mode === "webtransport" && format === "binary" && answer.webtransport && webTransportAvailable()) {
-        const address = `https://${new URL(target.url).hostname}:${answer.webtransport.port}/api/rooms/webtransport?ticket=${encodeURIComponent(ticket)}`;
+    if (mode === "webtransport" && format === "binary" && webtransport && webTransportAvailable()) {
+      ways.push(async (events) => {
+        const address = `https://${new URL(target.url).hostname}:${webtransport.port}/api/rooms/webtransport?ticket=${encodeURIComponent(await ticket())}`;
 
-        try {
-          const pipe = await openWebTransport(address, answer.webtransport, events, webTransportTimeoutMs);
-
-          return { protocol: "webtransport", format: "binary", ...pipe };
-        } catch {
-          ticket = ((await this.call("/api/rooms/join", { room: roomId })) as { ticket: string }).ticket;
-        }
-      }
-
-      const socket = new WebSocket(`${target.url.replace(/^http/, "ws")}/api/socket?ticket=${encodeURIComponent(ticket)}`);
-
-      await new Promise<void>((resolve, reject) => {
-        socket.addEventListener("open", () => resolve(), { once: true });
-        socket.addEventListener("error", () => reject(new AnsekaiError("network_error")), { once: true });
+        return { protocol: "webtransport", format: "binary", ...(await openWebTransport(address, webtransport, events, webTransportTimeoutMs, this.http.timeoutMs)) };
       });
+    }
 
-      return format === "binary" ? binarySocketPipe(socket, events) : socketPipe(socket, events);
-    });
+    // Every room has a WebSocket, it stands in where the network blocks the others. What it blocked lately goes behind the WebSocket, for a room on another server
+    // that server alone may be the one that is out of reach
+    const host = target.url === this.http.url ? "" : new URL(target.url).host;
+    const rests = mode !== "websocket" && this.connection.rests("rooms", mode, host);
+
+    for (const way of ways) {
+      way.silent = () => this.connection.failed("rooms", mode as LiveProtocol, new AnsekaiError("no_answer"), true, host);
+    }
+
+    const socketWay: Way = async (events) => {
+      const socket = new WebSocket(`${target.url.replace(/^http/, "ws")}/api/socket?ticket=${encodeURIComponent(await ticket())}`);
+
+      let timer: ReturnType<typeof setTimeout> | undefined;
+
+      try {
+        await new Promise<void>((resolve, reject) => {
+          timer = setTimeout(() => reject(new AnsekaiError("timeout")), lastHelloMs);
+          socket.addEventListener("open", () => resolve(), { once: true });
+          socket.addEventListener("error", () => reject(new AnsekaiError("network_error")), { once: true });
+        });
+      } catch (error) {
+        socket.close();
+        throw error;
+      } finally {
+        clearTimeout(timer);
+      }
+
+      return format === "binary" ? binarySocketPipe(socket, events, this.http.timeoutMs) : socketPipe(socket, events, this.http.timeoutMs);
+    };
+
+    await room.attach(...(rests ? [socketWay, ...ways] : [...ways, socketWay]));
 
     return room;
   }

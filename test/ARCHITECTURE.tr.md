@@ -96,9 +96,12 @@ Her şey tek event loop üzerinde tek thread'li JavaScript'tir. Kilit yok. Sıra
 | `data.test.mjs` | data ve plugins modülleri |
 | `files.test.mjs` | storage modülü |
 | `home.test.mjs` | home sunucusu araması, hangi adreslerin sayıldığı |
+| `connection.test.mjs` | biri başarısız olduktan sonra bir modülün hangi bağlantıyı aldığı, sahte bir açıcı ve sahte bir `WebTransport` ile |
 | `link.test.mjs` | testin 127.0.0.1'deki küçük sunucusuna karşı TCP ve UDP linkleri |
 | `lost.test.mjs` | cevabı hiç gelmeyen çağrılar ve dosyalar: ham bir sunucu ve bir dosyayı alıp kapanan bir soket |
+| `network.test.mjs` | ağ değişmeden önce duyulan, bunu söyleyen bir sayfayla |
 | `realtime.test.mjs` | `FakeSocket` üzerinde realtime |
+| `swallowed.test.mjs` | bir bağlantıyı yutan ağlar: HTTP, WebSocket ve hiç cevap vermeyen bir UDP portu olan test sunucusu |
 | `rooms.test.mjs` | rooms, eşleştirme, oda ve probe adresleri, hata fırlatan dinleyiciler |
 | `timeline.test.mjs` | `Timeline`, `Room` saati, ikili tel biçimi, bozuk paketler |
 | `websocket.test.mjs` | çalışma ortamının WebSocket'i ham bir sunucuya karşı: ping, bozuk mesajlar |

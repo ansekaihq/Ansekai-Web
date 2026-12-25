@@ -55,13 +55,16 @@ Aşağıdaki yollar bölüm dosyalarında yazıldığı gibidir. "test" satırla
 | `test/data.test.mjs` | data ve plugins modülleri | [part-2.md](part-2.md#testdatatestmjs--data-modülü-ve-plugins-modülü) |
 | `test/files.test.mjs` | storage modülü (dosyalar) | [part-2.md](part-2.md#testfilestestmjs--storage-modülü-dosyalar) |
 | `test/home.test.mjs` | oyunun home sunucusunu bulma | [part-2.md](part-2.md#testhometestmjs--oyunun-home-sunucusunu-bulma) |
+| `test/connection.test.mjs` | biri başarısız olduktan sonra bir modülün hangi bağlantıyı aldığı | [part-2.md](part-2.md#testconnectiontestmjs--biri-başarısız-olduktan-sonra-bir-modülün-hangi-bağlantıyı-aldığı) |
 | `test/link.test.mjs` | testin sunucusuna karşı TCP ve UDP linkleri | [part-2.md](part-2.md#testlinktestmjs--testin-sunucusuna-karşı-tcp-ve-udp-linkleri) |
 | `test/lost.test.mjs` | cevabı hiç gelmeyen çağrılar ve dosyalar | [part-2.md](part-2.md#testlosttestmjs--cevabı-hiç-gelmeyen-çağrılar-ve-dosyalar) |
 | `test/live.test.mjs` | gerçek sunucuda testler (ortam değişkeni yoksa atlanır) | [part-2.md](part-2.md#testlivetestmjs--gerçek-bir-sunucuya-karşı-testler-ayarlanmadıkça-atlanır) |
 | `test/move.mjs` | elle çalıştırılan betik, npm test çalıştırmaz | [part-2.md](part-2.md#testmovemjs--elle-çalıştırılan-bir-betik-otomatik-test-değil) |
+| `test/network.test.mjs` | ağ değiştikten sonra neyin sayılmadığı | [part-2.md](part-2.md#testnetworktestmjs--başka-bir-ağ) |
 | `test/realtime.test.mjs` | sahte WebSocket üzerinde realtime modülü | [part-2.md](part-2.md#testrealtimetestmjs--sahte-bir-websocket-üzerinde-realtime-modülü) |
 | `test/rooms.test.mjs` | rooms modülü (eşleştirme) | [part-2.md](part-2.md#testroomstestmjs--rooms-modülü-eşleştirme) |
 | `test/timeline.test.mjs` | Timeline, Room saati ve ikili tel biçimi | [part-2.md](part-2.md#testtimelinetestmjs--timeline-room-saati-ve-ikili-binary-tel-biçimi) |
+| `test/swallowed.test.mjs` | bir bağlantıyı açtırıp yutan ağlar | [part-2.md](part-2.md#testswallowedtestmjs--bir-bağlantıyı-yutan-ağlar) |
 | `test/websocket.test.mjs` | bir WebSocket'te ping ve bozuk mesajlar | [part-2.md](part-2.md#testwebsockettestmjs--ham-bir-sunucuya-karşı-çalışma-ortamının-websocketi) |
 | `test/webtransport.test.mjs` | WebTransport üzerinden bir odanın hattı | [part-2.md](part-2.md#testwebtransporttestmjs--bellekteki-bir-oturum-üzerinden-bir-odanın-hattı) |
 

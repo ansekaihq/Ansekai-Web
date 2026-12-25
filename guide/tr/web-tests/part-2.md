@@ -362,10 +362,10 @@ Boş bir `home`, oyunun main üzerinde yaşadığı anlamına gelir: istemci ver
 
 ### `test/link.test.mjs` — testin sunucusuna karşı TCP ve UDP linkleri
 
-`Peer` bir oturumun sunucu tarafıdır: `seal(counter, kind, id, body)` istenen sayaçla bir paket yapar, `open` istemcinin bir paketini okur, `http(ports)` fetch'i oturumu veren seçenekleri döndürür.
+`Peer` bir oturumun sunucu tarafıdır: `seal(counter, kind, id, body)` istenen sayaçla bir paket yapar, `open` istemcinin bir paketini okur, `alive(packet)` yeni bir linkin önce sorduğuna cevap verir, `http(ports)` fetch'i oturumu veren seçenekleri döndürür.
 
 #### `a packet of the server counts once over udp, a late one still counts`
-Sayaçlar 1, 3, 2, 3, 2, 1, 0, 70, 7, 6, 7, 71: her biri bir kez sayılır, 6 ise 70'in 64 gerisinde ve çok geçtir.
+Sayaçlar 1, 4, 3, 2, 3, 2, 1, 0, 70, 7, 6, 7, 71: her biri bir kez sayılır, 6 ise 70'in 64 gerisinde ve çok geçtir.
 
 #### `a message that can't be read ends neither the link nor the process, a length no packet has ends the link`
 TCP üzerinden bozuk JSON, gürültü ve gövdesiz bir cevap: sonraki değişiklik yine gelir. 4 GiB'lık bir çerçeve linki kapatır ve `lost` çağrılır.
@@ -374,7 +374,24 @@ TCP üzerinden bozuk JSON, gürültü ve gövdesiz bir cevap: sonraki değişikl
 Sunucu bir yazmanın ve bir okumanın altında kapatır: `unsure` ile `connection_lost`, ve `network_error`. Sonraki bir çağrı hemen reddedilir.
 
 #### `a link the server forgot is left: after five quiet minutes, and after a call that heard nothing at all`
-Saat beş dakika ilerler ve bağlantı `stale` olur. Hiç cevap vermeyen bir sunucu: çağrı zaman aşımına uğrar ve sahibi `lost` duyar.
+Saat beş dakika ilerler ve bağlantı `stale` olur. İlk sorudan başka hiçbir şeye cevap vermeyen bir sunucu: çağrı zaman aşımına uğrar ve sahibi `lost` duyar.
+
+#### `a link takes no call before the server answered on it: not where every packet is swallowed, and not where only the big ones are`
+Hiçbir şeye cevap vermeyen iki UDP portu ve bir TCP sunucusu: `openLink` birkaç saniyede `no_answer` ile biter, hiçbir çağrı gönderilmemiştir.
+
+#### `a slow way to the server gets longer for the first answer`
+Oturum bir saniye, cevap 2,3 saniye sürer: link vardır.
+
+#### `a write that never left over tcp says so`
+Sunucu hiçbir şey okumaz, bir yazmanın önünde 30 MB bekler ve bağlantı kopar: ikisi de `unsure` olmayan bir `network_error`'dur.
+
+### `test/connection.test.mjs` — biri başarısız olduktan sonra bir modülün hangi bağlantıyı aldığı
+
+`modules(open)` testin açıcısıyla bir `Connection`'dır, `browser(t, slow, info)` sahte bir `WebTransport`'u olan bir istemci, `skip(t)` saatini ilerletir. Testler: bir modülü reddeden bir cevap bağlantıyı diğerlerine bırakır, ağın yuttuğu biri bir dakika dolana kadar hiçbir modül için denenmez, tekrar tekrar sessiz kalan bir bağlantı her seferinde daha uzun dinlenir, bir kez geç gelen ilk cevap ve bir an ayakta olmayan bir sunucu WebTransport'u kapatmaz, ve ikinci bir dosya ilkini hattı dolu bir oturumdan koparmaz.
+
+### `test/network.test.mjs` — başka bir ağ
+
+Sayfa testin kendisidir: SDK'yı yüklemeden önce `addEventListener` ve `navigator.connection`'ı koyar. `offline`, `online` ve başka bir `type` duyulanı unutturur, yeni bir hız tahmini unutturmaz, ve bir değişiklikten sonraki yükleme yeniden sorar.
 
 ### `test/lost.test.mjs` — cevabı hiç gelmeyen çağrılar ve dosyalar
 Cevabı hiç gelmeyen çağrılar ve dosyalar; testin ham sunucusuna ve bayt alıp kapanan bir `FileSocket`'e karşı.
@@ -405,7 +422,7 @@ Ayrıca `ANSEKAI_PANEL` = `"<panelUrl> <gameId> <cookie>"` (boşlukla ayrılmı�
 ### `test/realtime.test.mjs` — sahte bir WebSocket üzerinde realtime modülü
 
 #### sınıf `FakeSocket`
-Bir WebSocket'in sunucu tarafını temsil eder. Statik `all` (açılan her soket) ve `answers` (yöntem başına, çağrıdan cevaba bir fonksiyon ya da cevap vermemek için `"silent"` metni). Yapıcı URL'yi kaydeder ve bir mikro görevde (microtask) `open` tetikler. `send(text)` JSON çağrısını kaydeder, cevabı bulur (varsayılan `{status: 200, body: {}}`) ve `{id, reply}` ile cevap verir. `push(change)` bir `realtime` sunucu olayı iletir (aksi belirtilmedikçe `deleted: false` ile). `close()`, `readyState` değerini 3 yapar ve `close` tetikler.
+Bir WebSocket'in sunucu tarafını temsil eder. Statik `all` (açılan her soket) ve `answers` (yöntem başına, çağrıdan cevaba bir fonksiyon ya da cevap vermemek için `"silent"` metni). Yapıcı URL'yi kaydeder ve bir mikro görevde (microtask) `open` tetikler. `send(text)` JSON çağrısını kaydeder, cevabı bulur (varsayılan `{status: 200, body: {}}`) ve `{id, reply}` ile cevap verir. `push(change)` bir `realtime` sunucu olayı iletir (aksi belirtilmedikçe `deleted: false` ile). `close()`, `readyState` değerini 3 yapar ve `close` tetikler. Yeni bir bağlantının sorusu (`[]`) cevaplanır ve kaydedilmez.
 
 Diğer yardımcılar: `node(path, value, version)`, `wait(ms)`, `client(fetch)`, ve `beforeEach` (soketleri sıfırlar, revizyon 1 ile varsayılan bir `realtime.subscribe` cevabı ayarlar, `FakeSocket`'i `globalThis.WebSocket` olarak yükler) ve `afterEach` (gerçeğini geri koyar).
 
@@ -546,6 +563,10 @@ Nesne, iyi bir anlık görüntü gelene kadar olduğu yerde kalır.
 
 #### `over datagrams a late change is dropped and every change is acked`
 Sıra 1, 3, 2: durum 80 değerini korur (geç gelen seq 2 yok sayılır) ve onaylar (ack) yalnızca 1 ve 3 için gönderilir.
+
+### `test/swallowed.test.mjs` — bir bağlantıyı yutan ağlar
+
+`serve(t, on)` testin HTTP, WebSocket ve hiç cevap vermeyen bir UDP portu olan gerçek sunucusudur. `on.wish` her modülün istediği bağlantıdır, `on.strict` HTTP'yi reddeder, `on.socket: "silent"` bir WebSocket açar ve üzerinde hiçbir şey söylemez. `came` gelen çağrıları, oturumları, soketleri ve katılmaları sayar. Testler: altı yazma bir kez gelir ve hiçbiri uzun beklemez, UDP'den başka bir şey almayan bir modül ve ona hiç yolu olmayan altı çağrı, realtime, ikinci bir bilet gereken bir oda ve beklemeyen sonraki, son bağlantısı sessiz olan bir oda, sessiz kalan bir odaya çağrı, bir yükleme ve bir indirme, bağlantısı altında ölen dosyalar, ağsız bir dakikadan sonra süren dosyalar, asla kesilmeyen yavaş bir dosya, soketi hiç açılmayan boş bir dosya, uykudan sonraki ilk yazma ve bir bağlantı açılırken kapanan bir istemci. `on.file(socket)` bir dosyanın soketinin ne yaptığıdır, `hurry(t, times)` istemcinin saatini hızlandırır.
 
 ### `test/websocket.test.mjs` — ham bir sunucuya karşı çalışma ortamının WebSocket'i
 

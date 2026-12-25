@@ -33,9 +33,15 @@ test("a quiet socket answers the ping of the server, and a message that can't be
     }),
   );
   const url = `http://127.0.0.1:${server.address().port}`;
-  const transport = await openSocket({ url, origin: url, gameKey: "key", timeoutMs: 1000 }, "realtime");
+  const opened = openSocket({ url, origin: url, gameKey: "key", timeoutMs: 1000 }, "realtime");
   const socket = await upgraded;
   const heard = [];
+
+  // What a new connection asks before it takes a call
+  assert.equal(read((await once(socket, "data"))[0]).text, "[]");
+  socket.write(frame(0x1, '{"id":null,"reply":{"status":400,"body":{}}}'));
+
+  const transport = await opened;
 
   t.after(() => {
     transport.close();

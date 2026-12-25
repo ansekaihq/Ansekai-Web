@@ -58,6 +58,7 @@ const messages: Record<string, string> = {
   network_error: "Can't reach the server.",
   connection_lost: "The connection broke before the answer came, the server may have done this.",
   timeout: "The server took too long to answer.",
+  no_answer: "The connection opened and nobody answered on it.",
 };
 
 // Everything the SDK throws, code is for programs and message is for people

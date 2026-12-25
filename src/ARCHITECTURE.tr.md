@@ -37,6 +37,7 @@ Roller:
 - `transport.ts`: `Call`, `Answer`, `Transport`, `routes` tablosu, `httpTransport`, `Connection`.
 - `http.ts`: her HTTP çağrısı için tek fonksiyon `request`; home için `locate`.
 - `websocket.ts`, `webtransport.ts`, `link.ts`: canlı yollar; her biri `Transport` uygular.
+- `network.ts`: `Quiet`, birinin ne kadar önce duyulduğu; ağın değişmesi onu unutturur.
 - `rooms.ts`: `Rooms` (HTTP çağrıları ve katılma) ve `Room` (canlı nesne).
 - `wire.ts`: ikili format; `timeline.ts`: ara değer hesabı; `storage.ts`: oturumun saklandığı yer; `errors.ts`: tek hata sınıfı; `index.ts`: herkese açık yüzey.
 
@@ -48,7 +49,7 @@ Roller:
 Data.get -> Auth.call("data.get", params)
    token yok ve oyuncu gerekli?  -> not_signed_in fırlat
    Connection.send({method, params, token})
-      lane = call.lane ?? "data"; lane.moving bekle
+      lane = call.lane ?? "data"; lane.moving'i en çok 250 ms bekle
       lane.active.send(call)               (başta HTTP)
          httpTransport -> request():
             locate() bekle                 (bir kez: origin'e GET /api/network/home, cevap yoksa kayıtlı home)
@@ -67,12 +68,12 @@ Data.get -> Auth.call("data.get", params)
 ```
 sunucu başlığı X-Ansekai-Protocol: websocket     (Answer ya da AnsekaiError içinde ipucu)
    follow(): zaten bu yolda mı? taşıma sürüyor mu? -> dur
-   roads(): istenen yol ulaşılabilirse başa; tcp/udp ulaşılamazsa browser listesi;
-            webtransport ise yedek olarak WebSocket eklenir
-   lane.moving = openFirst(roads).then(replace).then(listener.moved)
+   roads(): istenen yol ulaşılabilirse başa; tcp/udp için sunucunun browser listesi (Node: yoksa WebSocket);
+            webtransport ise yedek olarak WebSocket eklenir; dinlenen dışarıda kalır, çağrının başka yolu yoksa sona gider
+   lane.moving = openFirst(roads).then(replace).then(listener.moved); her açıcı önce `[]` sorar (answered()), ne çağrıdır ne sınıra sayılır
       replace(): eskiyi kapat (paylaşılan HTTP'yi asla), push/lost olaylarını bağla
-   hata -> yutulur, eski yol çalışmaya devam eder, lane.moving temizlenir
-   sonraki çağrılar lane.moving'i bekler
+   hata -> yutulur, eski yol çalışmaya devam eder, başarısız olan 60 sn dinlenir, lane.moving temizlenir
+   sonraki çağrılar lane.moving'i 250 ms bekler, sonra var olan yolu alır
    sunucu wrong_connection derse -> taşıma bitince bir kez daha gönder
 ```
 
@@ -84,7 +85,7 @@ Realtime.subscribe(path, fn)
    watch(path): realtime.subscribe, her kaydı ilet (sayfa sayfa), kaybolan yollar için silindi bildir
    push(text) -> değişikliği çöz -> deliver(): revision yeni değilse yok say, kapsayan dinleyicileri çağır
    her 20 sn ping (UDP'de 5 sn): revision farklıysa catchUp (realtime.sync) ; reset -> refresh
-   lost()/timeout -> reconnect(): retryMs * rastgele(0.5..1) bekle, 30 sn'ye kadar ikiye katla, bağlan, refresh
+   lost()/timeout -> reconnect(): retryMs * rastgele(0.5..1) bekle, 30 sn'ye kadar ikiye katla, bağlan, refresh; bir abonelik 10 sn çalıştıktan sonra yine kısa
 ```
 
 ### 2.4 Odaya katılma
@@ -127,7 +128,7 @@ SDK'nın veritabanı yoktur ve kendi dosyasını yazmaz. Gerçek veri sunucuda y
 
 Burada JavaScript tek thread'lidir, kilit yoktur. Eşzamanlılık promise'lerle yönetilir:
 
-- `lane.moving` kilide benzeyen tek korumadır: bir şeride giden çağrılar süren taşımayı bekler ve ikinci taşıma başlamaz.
+- `lane.moving` kilide benzeyen tek korumadır: bir şeride giden çağrılar süren taşımayı kısa bir süre bekler ve ikinci taşıma başlamaz. `Connection.round` `close()` içinde artar, ondan sonra açılan bir yol hemen kapatılır.
 - `Auth.restore` promise'ini saklar (`??=`) ve bir kez çalışır; `Auth.start` onu bekler, böylece eski kayıtlı oturum yeni oturumun üstüne yazamaz.
 - `locate` her options nesnesi için bir kez çalışır (`located` promise'i).
 - `Realtime.connect` aynı anda tek bağlanmaya izin verir (`connecting`); bekleyen bir yeniden deneme varsa `reconnect` bir şey yapmaz. `stop`, `round`'u artırır; ondan önce bir `await`'te bekleyen şey sonra hiçbir şey yapmaz.
@@ -139,16 +140,19 @@ Burada JavaScript tek thread'lidir, kilit yoktur. Eşzamanlılık promise'lerle 
 
 - Ağ hatası ya da zaman aşımı: `request` `network_error` veya `timeout` fırlatır (status 0). Status 0 hataları şeridi asla taşımaz. Bir home cevap vermezse origin'e yeniden sorulur; bir okuma bir kez yeni home'a gider, bir yazma ise yalnızca kesinlikle gitmediyse. Yenisi yoksa home kalır ve çağrı başarısız olur.
 - Giden bir yazmaya cevap gelmezse: `unsure` ile `connection_lost` ya da `timeout`, SDK onu asla tekrarlamaz (neyin tekrarlanabileceği `errors.ts` içindeki `goesTwice`'tadır).
-- Bir çağrı bütün süresini beklerken hiçbir şey duymayan bağlantı gitmiş sayılır, şerit HTTP'ye döner.
+- Yeni bir bağlantı, sunucu üzerinde bir kez cevap vermeden çağrı taşımaz (`transport.ts` içinde `answered`): 2 sn, açılışı yavaş olduysa 5 sn'ye kadar. Bir oda bağlantılarını sırayla dener, her birinin `hello` cevabı için 4 sn'si, sonuncunun 10 sn'si vardır. Bir dosya bir WebSocket'e ancak sunucu son 40 sn'de birinde duyulduysa verilir.
+- Bir çağrı bütün süresini beklerken hiçbir şey duymayan bağlantı gitmiş sayılır, şerit HTTP'ye döner ve o tür bağlantı bu şerit için dinlenir.
 - Sunucu meşgul: 503 `busy` rastgele yayılımla 3 kez denenir; sonra `AnsekaiError("busy")`.
 - Yanlış sunucu: sayılan bir `home` içeren 421 oraya taşır ve bir kez yeniden dener.
 - Okunamayan bir mesaj tek başına atılır (`readMessage`); TCP ya da WebTransport'ta 16 MiB'ın üstünde bir uzunluk bağlantıyı bitirir. Oyunun hata fırlatan bir dinleyicisi bildirilir ve hiçbir şeyi durdurmaz (`tell`).
 - Başarısız yol taşıması: yok sayılır, eski yol kalır.
 - Kopan canlı bağlantı: `Connection.drop`/`lost` şeridi HTTP'ye geri koyar ve dinleyiciye haber verir; `Realtime` 1 sn ile 30 sn arası bekleyerek yeniden bağlanır ve revision ile yakalar.
 - Biten oturum: `not_signed_in` veya `token_expired` `Auth.finish` çalıştırır, dinleyiciler oyuncunun çıktığını duyar.
-- WebTransport kullanılamıyor: `reachable` listesinden çıkarılır, yedek WebSocket'tir; kullanılmış bir join bileti için yeni bilet gerekir.
+- WebTransport kullanılamıyor: diğer her bağlantı gibi bir dakika dinlenir, yedek WebSocket'tir; bir oda denediği her bağlantı için yeni bir bilet alır, dinlenen en sona gider.
+- Bir bağlantının neden başarısız olduğu, kimin onsuz kalacağını belirler (`Connection.failed`): cevap yoksa ağdır, bütün modüller için; hayır diyen bir cevap yalnızca o modül içindir.
 - Bozuk kayıtlı oturum: `restore` sırasında silinir.
-- `webtransport.ts` içinde WebTransport modül çağrılarının (`say`) zaman aşımı yoktur; hiç gelmeyen cevap, oturum kaybolana kadar bekletir.
+- Bir yazma yalnızca bu ağda son 40 sn'de duyulmuş ya da önce bir soruya cevap veren bir bağlantıya verilir. Tekrar tekrar sessiz kalan biri her seferinde daha uzun dinlenir, en çok 15 dakika (`Rests`).
+- Hiçbir şey sonsuza kadar beklemez: odaya giden çağrıların süresi bir çağrınınki kadardır (`Replies`), duran bir dosya biter (`watchFile`). Yalnızca HTTP üzerinden bir yüklemenin kendi sonu yoktur, tarayıcı ne kadar ilerlediğini söylemez.
 
 ## 6. Güvenlik sınırları
 
@@ -176,6 +180,10 @@ Burada JavaScript tek thread'lidir, kilit yoktur. Eşzamanlılık promise'lerle 
 | oda saati yumuşatma / çizim gecikmesi | 0.2 / 0.1 sn |
 | Self paket başlığı / etiketi | 25 / 16 bayt |
 | UDP yeniden gönderim | 250 ms |
+| yeni bir bağlantıda ilk cevap | 2 ile 5 sn, açılışın sürdüğünün 3 katı |
+| bir çağrının taşımayı beklemesi | 250 ms |
+| başarısız bir bağlantının dinlenmesi | 60 sn |
+| UDP üzerindeki ilk soru | 1400 bayta doldurulur |
 | WebSocket dosya parçası / önde bekleyen | 16 KiB / 1 MiB |
 | WebTransport dosya parçası | 64 KiB |
 | en büyük datagram | 1000 bayt |
@@ -195,9 +203,12 @@ Testler `test/*.test.mjs` dosyalarıdır ve `npm test` ile çalışır (`tsc`, s
 | `content.test.mjs` | diller, ETag, çevrimdışı, uzaktan yapılandırma |
 | `files.test.mjs` | yükleme, indirme range'leri, bağlantılar, hatalar |
 | `home.test.mjs` | home araması, hatırlanan home, 421 taşıması, hangi adreslerin sayıldığı |
-| `link.test.mjs` | testin sunucusuna karşı TCP ve UDP: paketler bir kez sayılır, bozuk olanlar atılır, biten ya da unutulan bağlantı bırakılır |
+| `link.test.mjs` | testin sunucusuna karşı TCP ve UDP: paketler bir kez sayılır, bozuk olanlar atılır, biten ya da unutulan bağlantı bırakılır, ilk cevap olmadan link yok, hiç gitmemiş bir yazma |
+| `swallowed.test.mjs` | bir bağlantıyı açtırıp üzerinde gideni yutan ağlar: yazmalar bir kez gelir, realtime, odalar ve dosyalar başka yoldan gider, bir dosyanın altında ölen biter |
 | `lost.test.mjs` | cevabı hiç gelmeyen çağrılar ve dosyalar: neyin yeniden gittiği ve neyin gitmediği |
 | `realtime.test.mjs` | abonelik, iletim, yeniden bağlanma, ping, bağlantı taşımaları |
+| `connection.test.mjs` | başarısız olan bir bağlantı olmadan kimin kaldığı, bir modül mü hepsi mi, ve ne zaman yeniden denendiği |
+| `network.test.mjs` | ağın değişmesi: önce duyulan artık sayılmaz |
 | `browser.test.mjs` | tarayıcı yol seçimi: önce WebTransport sonra WebSocket, Node'un UDP'ye ulaşması |
 | `rooms.test.mjs` | mevcut oda, katılma, eşleştirme, iptal, `onAssigned` |
 | `timeline.test.mjs` | `Timeline`, oda saati ve ping, ikili format, datagram onayları, bozuk paketler |

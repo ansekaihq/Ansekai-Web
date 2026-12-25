@@ -166,7 +166,7 @@ Herkese açık alanlar: `auth`, `data`, `realtime`, `plugins`, `storage`, `cache
 2. Depolamayı seçer: verilmişse o, yoksa `localStorage` varsa `browserStorage()`, yoksa `memoryStorage()`.
 3. Url'nin sonundaki eğik çizgileri kaldırır. `HttpOptions` kurar (`url` ve `origin` ikisi de verilen adres, zaman aşımı, `globalThis`'e bağlı fetch, depolama).
 4. Node'u algılar (`process.versions.node`).
-5. `open(protocol, module)` tanımlar: `locate`'i bekler; `"websocket"` için `openSocket` (websocket.ts) çağırır; `"webtransport"` için `openModules` çağırır ve başarısız olursa `webtransport`'u `reachable`'dan çıkarır (bu istemci onu bir daha denemesin diye), sonra yeniden fırlatır; aksi halde `./link.js`'i tembel (lazy) içe aktarır (`webpackIgnore`/`vite-ignore` yorumları paketleyicilerin onu takip etmesini engeller) ve `openLink` çağırır.
+5. `open(protocol, module)` tanımlar: `locate`'i bekler; `"websocket"` için `openSocket` (websocket.ts) çağırır; `"webtransport"` için `openModules` çağırır; aksi halde `./link.js`'i tembel (lazy) içe aktarır (`webpackIgnore`/`vite-ignore` yorumları paketleyicilerin onu takip etmesini engeller) ve `openLink` çağırır.
 6. `reachable` listesini kurar: `WebSocket` varsa `websocket`; mevcutsa `webtransport`; yalnızca Node'da `tcp` ve `udp`.
 7. `Connection(httpTransport(http), open, reachable)` ve her modülü kurar.
 Yan etkiler: bir çağrı yapılana kadar ağda hiçbir şey olmaz.
@@ -281,7 +281,7 @@ Dosyaların ömür boyu bir id'si vardır. Baytlar, sunucunun dosyalar için sö
 `Transfer = { signal? }`: baytlar ne kadar sürerse o kadar sürer, onları yalnızca bir `AbortSignal` durdurur (hata `aborted`).
 
 #### `Storage` (sınıf)
-Alanlar: `http`, `auth`, `connection`, `files` (dosyalar için önbelleğe alınmış bir WebTransport oturumu), `noWebTransport` (QUIC bir kez başarısız olunca ayarlanır).
+Alanlar: `http`, `auth`, `connection`, `files` (dosyalar için önbelleğe alınmış bir WebTransport oturumu), `asking` (bir WebSocket'te kimsenin duyulup duyulmadığı sorusu yolda), `sockets` (bir `Quiet`: ne kadar önce duyulduğu).
 
 #### `Storage.upload(body, options)`
 Sorguyu kurar (`name`, isteğe bağlı `access`, `folder`) ve `send` çağırır. Oturum açmış bir oyuncu gerekir. `StoredFile` döndürür. Hatalar arasında `file_too_large`, `too_many_files`, `uploads_disabled`, `invalid_file_name` vardır.
@@ -290,7 +290,7 @@ Sorguyu kurar (`name`, isteğe bağlı `access`, `folder`) ve `send` çağırır
 Aynı id, yeni baytlar (verilmezse `name` boş dizgeye düşer); bağlantılar ve kayıtlı id'ler çalışmaya devam eder. Yalnızca sahibi yapabilir (aksi halde `not_your_file`).
 
 #### `Storage.download(id, options)`
-Önce `download` başlığıyla `overRoad`'ı dener (token isteğe bağlı). Bu null dönerse HTTP GET `/api/storage/file?id=...`, `range` verilmişse `Range: bytes=a-b` başlığıyla. Bir `Uint8Array` döndürür.
+Önce `download` başlığıyla `overRoad`'ı dener (token isteğe bağlı). Bu null dönerse HTTP GET `/api/storage/file?id=...`, `range` verilmişse `Range: bytes=a-b` başlığıyla, duran biri bitsin diye parça parça okunur (`watchFile`). Bir `Uint8Array` döndürür.
 
 #### `Storage.text(id, options)`
 `download`, sonra UTF-8 çözme.
@@ -317,11 +317,11 @@ Aynı id, yeni baytlar (verilmezse `name` boş dizgeye düşer); bağlantılar v
 Ağ yok: public bir dosya için `/api/storage/file?id=...&key=<gameKey>` bağlantısını kurar. Süresi hiç dolmaz.
 
 #### `Storage.overRoad(head, body, signal)` (özel)
-`connection.transportOf("storage")` ve `fileRoadOf("storage")`'ı sorar. Bir deneme listesi kurar: şeridin kendi `file` fonksiyonu WebTransport ise o; değilse (izin veriliyorsa) `session()` ile ayrı bir WebTransport oturumu; sonra WebSocket `moveFile`. `aborted` olmayan ve durumu 0 olan her başarısızlık bir sonraki denemeye geçer; sunucu cevabı (durum 0 değil) veya iptal fırlatılır. Hata durumlu bir cevap `fileError` ile hataya dönüşür. HTTP'nin üstlenmesi gerekiyorsa null döndürür.
+`connection.transportOf("storage")` ve `fileRoadOf("storage")`'ı sorar. Bir deneme listesi kurar: şeridin kendi `file` fonksiyonu WebTransport ise o; değilse (izin veriliyorsa) `session()` ile ayrı bir WebTransport oturumu; sonra WebSocket `moveFile`. `Connection` içinde dinlenen dışarıda kalır. Bir dosya bir WebSocket'e ancak sunucu son 40 saniyede birinde duyulduysa verilir (`heardOnSocket`, modülünkinde ya da `askForFiles` ile): ağın yuttuğu bir WebSocket'te boşuna beklerdi ve bir yükleme zaten bir dosya olmuş olabilir. Cevapsız başarısız olan `Connection.failed`'a söylenir. `aborted` olmayan ve durumu 0 olan her başarısızlık bir sonraki denemeye geçer; sunucu cevabı (durum 0 değil) veya iptal fırlatılır. Hata durumlu bir cevap `fileError` ile hataya dönüşür. HTTP'nin üstlenmesi gerekiyorsa null döndürür.
 `unsure` biten bir yükleme bütünüyle gitmiştir ve dosya olmuş olabilir: ikinci bir dosya yapacak bir sonraki yolu denemek yerine hatası fırlatılır.
 
 #### `Storage.session()` (özel)
-`openModules(http, "storage")` ile yalnızca dosyalar için bir WebTransport oturumu açar (bir kez). Kaybolan oturum önbelleği temizler, böylece bir sonraki sefer yeniden açılır. Bir başarısızlık `noWebTransport = true` ayarlar; bundan sonra dosyalar WebSocket kullanır.
+`openModules(http, "storage")` ile yalnızca dosyalar için bir WebTransport oturumu açar (bir kez). Kaybolan oturum önbelleği temizler, böylece bir sonraki sefer yeniden açılır. Bir başarısızlık WebTransport'u bir dakika dinlendirir, dosyalar o sırada WebSocket kullanır.
 Biten bir oturum yalnızca kendini unutturur, sonra açılanı asla.
 
 #### `Storage.close()`
@@ -473,7 +473,7 @@ Kurucu `(session, host, timeoutMs)`. Bağlı bir UDP soketi oluşturur (host'ta 
 Kurucu `(session, host, timeoutMs)`. TCP portuna bağlanır. Çerçeveler (frame) 4 baytlık big-endian bir uzunluk ve ardından pakettir. `gather` parçaları toplar ve tamamlanan çerçeveleri `take`'e keser; `maxMessage`'dan (16 MiB) uzun bir çerçeve soketi yok eder. `write` başına uzunluğu ekler. Bir soket kapanışı `events.lost()` çağırır. `shut` soketi yok eder. Soket `unref` edilir.
 
 #### `openLink(http, protocol, module)`
-`openSession`'ı `/api/link/session` ve `{module}` ile çağırır. Bir yorum, AES-GCM-SIV ve ML-KEM'in Node 22'nin sunduğundan fazlasını gerektirdiğini, bu yüzden o oyunların HTTP'de kaldığını söyler.
+`openSession`'ı `/api/link/session` ve `{module}` ile, sonra `answered`'ı (`transport.ts`) çağırır: link ancak sunucu üzerinde cevap verdikten sonra verilir. UDP üzerinde soru bir paketin olabileceği kadar büyüktür, yalnızca küçükleri geçiren bir ağ küçük bir soruya cevap verir ve çağrıları kaybederdi. Bir yorum, AES-GCM-SIV ve ML-KEM'in Node 22'nin sunduğundan fazlasını gerektirdiğini, bu yüzden o oyunların HTTP'de kaldığını söyler.
 
 #### `linkCipher(encryption)`
 Şifre `ciphers` içindeyse true. `Rooms.join` bunu, bir odanın link kullanıp kullanamayacağına karar vermek için kullanır.
@@ -509,13 +509,13 @@ Erişim `public | players | shared | server`'dır. Bir düğümün (node) path, 
 `Watch`, duyduklarıyla birlikte bir dinleyicidir: her yol için en yeni revision ve silinip silinmediği.
 
 #### Sabitler
-`module = "realtime"`, `pingMs` 20000, `udpPingMs` 5000 (kaybolan bir değişikliğin ortaya çıkması için başka yol yoktur ve bir yönlendirici sessiz bir yolu unutur), `firstRetryMs` 1000, `lastRetryMs` 30000.
+`module = "realtime"`, `pingMs` 20000, `udpPingMs` 5000 (kaybolan bir değişikliğin ortaya çıkması için başka yol yoktur ve bir yönlendirici sessiz bir yolu unutur), `firstRetryMs` 1000, `lastRetryMs` 30000, `steadyMs` 10000.
 
 #### `covers(watched, path)`
 Yol izlenene eşitse ya da onun altındaysa true; boş yol her şeyi izler.
 
 #### `Realtime` (sınıf)
-Alanlar: `connection`, `auth`, `watches` (yoldan `Watch`'larına), `known` (izlenen her yol için, o yolda hiçbir şeyin eksik olmadığı revision), `round` (her şey durduğunda artar, böylece öncesinden kalan bir cevap sonra duyulanlar hakkında bir şey söylemez), `pinger`, `retry`, `retryMs`, `connecting` ve `Connection.live`'ın çağırdığı `listener`.
+Alanlar: `connection`, `auth`, `watches` (yoldan `Watch`'larına), `known` (izlenen her yol için, o yolda hiçbir şeyin eksik olmadığı revision), `round` (her şey durduğunda artar, böylece öncesinden kalan bir cevap sonra duyulanlar hakkında bir şey söylemez), `pinger`, `retry`, `retryMs`, `workedAt` (bu bağlantıda ilk yolun ne zaman duyulduğu), `connecting` ve `Connection.live`'ın çağırdığı `listener`.
 
 #### `Realtime.constructor(connection, auth)`
 `auth.onChange`'i kaydeder: bir oturum açma veya kapamadan sonra (bu istemcinin duyabildikleri değişir) bir ping zamanlayıcısı çalışıyorsa abonelikleri yeniler.
@@ -571,7 +571,7 @@ Ping ve yeniden deneme zamanlayıcılarını temizler ve bağlantıyı bırakır
 `round` artar, `connecting` ve `known` bırakılır; böylece öncesinden kalan hiçbir şey sonra başlayan bir dinlemeye dokunmaz.
 
 #### `Realtime.reconnect()` (özel)
-Yalnızca izleme varsa ve bekleyen bir yeniden deneme yoksa. `retryMs` çarpı rastgele 0.5 ile 1 kadar bekler (istemciler geri dönen bir sunucuya hep birlikte saldırmasın diye), `retryMs`'i 30 sn'ye kadar ikiye katlar, sonra bağlanır ve yeniler; başarısızlıkta yeniden dener.
+Yalnızca izleme varsa ve bekleyen bir yeniden deneme yoksa. `retryMs` çarpı rastgele 0.5 ile 1 kadar bekler (istemciler geri dönen bir sunucuya hep birlikte saldırmasın diye), `retryMs`'i 30 sn'ye kadar ikiye katlar, sonra bağlanır ve yeniler; başarısızlıkta yeniden dener. Beklemeyi ancak izlenen bir yolu `steadyMs` boyunca taşımış bir bağlantı (`workedAt`) baştan başlatır: açılıp hemen biten birine giderek daha seyrek sorulur.
 
 ### `src/rooms.ts` — odalar: eşleştirme, katılma, canlı oyun ve senkronize nesneler
 
@@ -594,13 +594,10 @@ Bir olay gövdesinden `SyncPose` kurar (diziler `Vector3`'e, rotation varsayıla
 Hiç geri sıçramayan bir saat: saniye olarak `performance.timeOrigin + performance.now()`.
 
 #### `socketPipe(socket, events)` (özel)
-JSON WebSocket hattı. Her çağrının bir id'si vardır; `{id, reply:{status, body}}` cevabı onu sonuçlandırır (400 veya daha büyük durum `AnsekaiError(body.error ?? "room_error", status)` verir). Cevabı olmayan mesajlar `events.push`'a gider, okunamayan bir mesaj atılır. Kapanışta bekleyen çağrılar `network_error` ile başarısız olur ve `events.lost()` çağrılır. Kapalı bir sokette `say`, `room_not_found` ile reddeder. `input` ve `pong`, `say` üzerinden ateşle-unut (fire-and-forget) çalışır.
+JSON WebSocket hattı. Her çağrının bir id'si vardır; `{id, reply:{status, body}}` cevabı onu sonuçlandırır (400 veya daha büyük durum `AnsekaiError(body.error ?? "room_error", status)` verir). Cevabı olmayan mesajlar `events.push`'a gider, okunamayan bir mesaj atılır. Çağrılar `Replies` (`transport.ts`) içinde bekler, her biri `timeoutMs` sonra `timeout` ile biter. Kapanışta bekleyen çağrılar `network_error` ile başarısız olur ve `events.lost()` çağrılır. Kapalı bir sokette `say`, `room_not_found` ile reddeder. `input` ve `pong`, `say` üzerinden ateşle-unut (fire-and-forget) çalışır.
 
 #### `readReply(bytes)` (özel)
 İkili bir cevabı okur: bir baytı atlar, sonra varint id, varint status, bir değer gövdesi.
-
-#### `settle(entry, reply)` (özel)
-Bir `Waiting`'i duruma göre çözer veya reddeder.
 
 #### `binarySocketPipe(socket, events)` (özel)
 Aynı WebSocket, ikili çerçevelerle (`binaryType = "arraybuffer"`). Metin çerçeveleri `push`'a gider; cevap olmayan çerçeveler `events.packet`'a gider. `WireWriter` ile call, input, move/raw ve pong paketlerini yazar. Yalnızca soket açıkken gönderir.
@@ -650,8 +647,8 @@ Beklemeden bir move paketi gönderir (nesne, epoch, artırılmış seq, sunucu z
 #### `Room.leave()`
 `leave` der (hatalar yok sayılır) ve odayı yerelde bitirir.
 
-#### `Room.attach(open)`
-`Rooms.join` tarafından çağrılır. Hattı olay geri çağrılarıyla açar (`push`, `packet`, `lost`; bir kayıp `ended`'ı ayarlar ve `lost`'u bir kez ateşler), sonra `hello` der ve `players`'ı saklar.
+#### `Room.attach(...ways)`
+`Rooms.join` tarafından, denenecek bağlantılarla sırasıyla çağrılır. Her hattı olay geri çağrılarıyla açar (`push`, `packet`, `lost`; bir kayıp `ended`'ı ayarlar ve `lost`'u bir kez ateşler), `hello` der ve `players`'ı saklar. Bir bağlantı ancak oda üzerinde cevap verince sayılır: TCP, UDP ya da WebTransport'u engelleyen bir ağ onu açtırıp gerisini yutabilir. 4 saniyede cevap gelmezse yerini sonraki alır, ilkinden bir şey duyulmaz ve `silent`'ı onu sonraki odalar için dinlendirir. Sonuncunun 10 saniyesi vardır. Oyuncuyu reddeden bir cevap katılmayı bitirir ve bağlantısı kapatılır.
 İlk mesajın altında kopan bağlantı `network_error`'dur: onsuz oyuncu odada değildir.
 
 #### `Room.say(type, data)` (özel)
@@ -718,7 +715,7 @@ Her bölgenin probe'una ping atar (probe boş dizgeyse `this.http.url`; null ise
 En çok ilk 32 bölgeye ping atılır, cevabı 3 saniyeden uzun süren yakın sayılmaz.
 
 #### `Rooms.join(roomId, options)`
-Format varsayılan olarak binary'dir. POST `/api/rooms/join` bir bilet (ticket), sunucu url'si, oda bilgisi ve WebTransport bilgisi verir. Başka bir sunucudaki oda için adres `serverAddress` kuralından geçer (geçmezse `invalid_url` fırlatır, bilet hiçbir yere gitmez) ve hedef seçenekler oraya işaret eder (`fixed`, yani o sunucu home söylemez). `room.attach` sonra yolu seçer: `keyExchange` `tls` ise ve `linkCipher` şifreyi kabul ediyorsa Node'da TCP/UDP linki; mod bunu istiyorsa, format binary ise, bilgi mevcutsa ve kullanılabilirse 4 saniyelik zaman aşımıyla WebTransport (başarısızlıkta yeni bilet alır, çünkü ilki kullanıldı); aksi halde `/api/socket?ticket=...` adresinde ikili veya JSON hatla bir WebSocket. `Room` döndürür. `/api/rooms/join` çağrısının kendisi her zaman SDK'nın geçerli sunucusuna (`this.http`) gider; yalnızca link, WebTransport ve WebSocket bağlantıları odanın kendi sunucusunu kullanır.
+Format varsayılan olarak binary'dir. POST `/api/rooms/join` bir bilet (ticket), sunucu url'si, oda bilgisi ve WebTransport bilgisi verir. Başka bir sunucudaki oda için adres `serverAddress` kuralından geçer (geçmezse `invalid_url` fırlatır, bilet hiçbir yere gitmez) ve hedef seçenekler oraya işaret eder (`fixed`, yani o sunucu home söylemez). `room.attach` sonra yolları sırasıyla alır: `keyExchange` `tls` ise ve `linkCipher` şifreyi kabul ediyorsa Node'da TCP/UDP linki; mod bunu istiyorsa, format binary ise, bilgi mevcutsa ve kullanılabilirse 4 saniyelik zaman aşımıyla WebTransport; ve her zaman onların arkasında `/api/socket?ticket=...` adresinde ikili veya JSON hatla bir WebSocket. İlkinden sonraki her biri yeni bir bilet alır, çünkü ilki kullanıldı. Dinlenen WebSocket'in arkasına geçer, böylece onu engelleyen bir ağ 4 saniyesine her katılımda değil bir kez mal olur; başka bir sunucudaki oda host'uyla dinlenir, yalnızca o sunucuya ulaşılamıyor olabilir. `Room` döndürür. `/api/rooms/join` çağrısının kendisi her zaman SDK'nın geçerli sunucusuna (`this.http`) gider; yalnızca link, WebTransport ve WebSocket bağlantıları odanın kendi sunucusunu kullanır.
 
 #### `Rooms.onAssigned(listener)`
 Her 2 saniyede `current()`'ı yoklar; yeni bir oda id'si göründüğünde dinleyiciyi çağırır. Başarısız kontroller yok sayılır; hata fırlatan bir dinleyici bildirilir ve yoklama sürer. Bir durdurma fonksiyonu döndürür.
@@ -785,6 +782,8 @@ Boşaltır.
 | `maxBusyTries` (http.ts) | 3 | 503 `busy` için yeniden denemeler |
 | `pingMs` / `udpPingMs` (realtime.ts) | 20000 / 5000 | realtime canlı tutma (keep-alive) |
 | `firstRetryMs` / `lastRetryMs` | 1000 / 30000 | realtime yeniden bağlanma geri çekilmesi (back-off) |
+| `steadyMs` | 10000 | geri çekilme baştan başlamadan önce bir bağlantının ne kadar çalışması gerektiği |
+| `helloMs` / `lastHelloMs` | 4000 / 10000 | bir odanın hello'suna cevap, son bağlantıda |
 | `assignedPollMs` | 2000 | `onAssigned` yoklaması |
 | `matchPollMs` | 1000 | `match` yoklaması |
 | `pingRounds` | 3 | zamanlı bölge ping'leri |

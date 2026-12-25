@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: a new connection carries no call before the server answered on it once. On a network that lets a WebSocket, WebTransport or, in Node, a TCP or UDP port open and swallows what goes on it, no write is lost there anymore and none waits its whole time: the calls go over HTTP meanwhile. The first answer has 2 seconds, up to 5 where the way to the server is slow. The question costs one round trip and no limit, every server since 1.14 answers it before it counts anything.
+- Fixed: a connection that didn't open or fell silent under a call rests for a minute. One the network swallows rests for every module and for rooms, one the server refused to a module rests for that module alone. It is tried before that only when nothing else can carry the call. One that falls silent again and again soon after it opened rests twice as long each time, up to a quarter of an hour.
+- Fixed: a write isn't given to a connection that was quiet for 40 seconds, like while a page slept, or that belongs to another network, before the server answered a question on it. That costs one round trip, without an answer in 3 seconds HTTP takes the write.
+- Changed: WebTransport that failed once is tried again after its minute, it was off until the page was loaded again even when only the server was away for a moment.
+- Fixed: a file on a WebSocket never waits without an end. It is only given to one when the server was heard on a WebSocket in the last 40 seconds, asked with a short connection of its own otherwise, and HTTP takes it where nobody is heard. A connection that dies under a file ends it with `timeout` once nothing moved for two minutes, longer for bytes that may still be on their way, so a slow transfer or one that loses its network for a while goes on. The same for a stream of WebTransport and for a download over HTTP.
+- Fixed: a call to a room ends with `timeout` like every other call when no answer comes, it waited until the connection was lost.
+- Fixed: calls wait at most a quarter of a second for a connection that opens, then they take the one there is. One whose module takes nothing else waits for it within its `timeoutMs`.
+- Fixed: in Node a module or a room on TCP or UDP moves to its WebSocket where the network blocks those, `realtime.subscribe` heard nothing there and joining the room failed.
+- Fixed: joining a room ends with `timeout` when its last connection opens and stays silent, it waited forever. A room that refuses the player keeps no connection open.
+- Fixed: a write that never left a TCP connection in Node is a `network_error` that isn't `unsure`. A write that a closing WebSocket still sends is `unsure`.
+- Changed: realtime starts with a short wait again only after a connection that worked for 10 seconds, one that ends right after it opened is asked less and less.
+
 ## 1.3.1
 
 - Security: a home, a room on another server and a region to ping only count at an `http` or `https` address without a user in it, and only at `https` when the game was given an `https` address. Joining a room at another address throws `invalid_url`, a home the client can't go to `wrong_home`.

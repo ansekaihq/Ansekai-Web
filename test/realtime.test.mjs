@@ -27,6 +27,12 @@ class FakeSocket extends EventTarget {
   send(text) {
     const call = JSON.parse(text);
 
+    // What a new connection asks before it takes a call
+    if (Array.isArray(call)) {
+      queueMicrotask(() => this.dispatchEvent(new MessageEvent("message", { data: '{"id":null,"reply":{"status":400,"body":{"error":"invalid_request"}}}' })));
+      return;
+    }
+
     this.sent.push(call);
 
     const reply = FakeSocket.answers[call.method]?.(call) ?? { status: 200, body: {} };
@@ -431,11 +437,117 @@ test("a connection that can't be reached gives the error once", async () => {
     return new Response(JSON.stringify({ error: "wrong_connection", protocol: "udp" }), { status: 403, headers: { "X-Ansekai-Protocol": "udp" } });
   });
 
-  globalThis.WebSocket = FakeSocket;
+  // A server that hands out no key and takes no WebSocket either
+  globalThis.WebSocket = class extends EventTarget {
+    constructor() {
+      super();
+      queueMicrotask(() => this.dispatchEvent(new Event("error")));
+    }
+  };
 
   await assert.rejects(ansekai.realtime.get("a"), { code: "wrong_connection" });
 
   // Node tries to open the udp session, the call itself never goes twice
   assert.equal(calls.filter((path) => path === "/api/realtime/get").length, 1);
   ansekai.close();
+});
+
+test("where udp can't be had the WebSocket stands in, in node too", async () => {
+  FakeSocket.all = [];
+  FakeSocket.answers = { "realtime.get": () => ({ status: 200, body: { node: node("a", 5, 1) }, protocol: "udp" }) };
+
+  let sessions = 0;
+  const ansekai = client(async (url) => {
+    sessions += new URL(url).pathname === "/api/link/session" ? 1 : 0;
+
+    return new Response(JSON.stringify({ error: "wrong_connection", protocol: "udp", browser: ["websocket"] }), { status: 403, headers: { "X-Ansekai-Protocol": "udp" } });
+  });
+
+  globalThis.WebSocket = FakeSocket;
+
+  for (let turn = 0; turn < 3; turn++) {
+    assert.equal((await ansekai.realtime.get("a")).value, 5);
+    await wait(20);
+  }
+
+  // The udp session rests after it was refused, and the road that stands in stays the same
+  assert.equal(sessions, 1);
+  assert.equal(FakeSocket.all.length, 1);
+  assert.equal(ansekai.protocolOf("realtime"), "websocket");
+  ansekai.close();
+});
+
+test("a new path on a connection that worked for long doesn't make the next wait longer", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+
+  const real = performance.now.bind(performance);
+  let more = 0;
+
+  performance.now = () => real() + more;
+  t.after(() => {
+    performance.now = real;
+  });
+
+  const ansekai = client();
+
+  ansekai.realtime.subscribe("a", () => {});
+  await settled();
+
+  // Every connection lives for a while and the game listens to one more path shortly before it ends
+  for (let cut = 1; cut <= 4; cut++) {
+    more += 20000;
+    ansekai.realtime.subscribe(`more/${cut}`, () => {});
+    await settled();
+    more += 1000;
+    FakeSocket.all.at(-1).close();
+    await settled();
+    t.mock.timers.tick(1000);
+    await settled();
+    assert.equal(FakeSocket.all.length, cut + 1, `the wait after cut ${cut}`);
+  }
+
+  ansekai.close();
+});
+
+test("a connection that ends is asked again with longer waits, however far it came", async () => {
+  // It ends at once, after its first answer, or after a subscription
+  const ends = { open: 0, answer: 0, subscription: 0 };
+  const clients = [];
+
+  for (const end of Object.keys(ends)) {
+    globalThis.WebSocket = class extends FakeSocket {
+      constructor(url) {
+        super(url);
+        ends[end]++;
+
+        if (end === "open") {
+          this.addEventListener("open", () => this.close());
+        }
+      }
+
+      send(text) {
+        const { method } = JSON.parse(text);
+
+        super.send(text);
+
+        if (end === "answer" || method === "realtime.subscribe") {
+          setTimeout(() => this.close(), 1);
+        }
+      }
+    };
+    FakeSocket.answers = { "realtime.subscribe": () => ({ status: 200, body: { entries: [], next: null, revision: 1 } }) };
+
+    const ansekai = client(async () => new Response("{}"));
+
+    clients.push(ansekai);
+    ansekai.realtime.subscribe("a", () => {});
+    ansekai.realtime.subscribe("b", () => {});
+    await wait(5000);
+  }
+
+  for (const [end, count] of Object.entries(ends)) {
+    assert.ok(count >= 2 && count <= 6, `${count} connections in 5 seconds that end after ${end}`);
+  }
+
+  clients.forEach((ansekai) => ansekai.close());
 });
