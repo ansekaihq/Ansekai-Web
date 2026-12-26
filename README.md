@@ -12,11 +12,11 @@ A page without a bundler loads it from a CDN as a module, pin the version:
 
 ```html
 <script type="module">
-  import { createClient } from "https://cdn.jsdelivr.net/npm/@ansekai/web@1.0.0/+esm";
+  import { createClient } from "https://cdn.jsdelivr.net/npm/@ansekai/web@1.3.2/+esm";
 </script>
 ```
 
-`https://unpkg.com/@ansekai/web@1.0.0/dist/index.js` and `https://esm.sh/@ansekai/web@1.0.0` serve the same files.
+`https://unpkg.com/@ansekai/web@1.3.2/dist/index.js` and `https://esm.sh/@ansekai/web@1.3.2` serve the same files.
 
 ## Use
 
