@@ -46,7 +46,7 @@ Part 1 is [part-1.md](./part-1.md), part 2 is [part-2.md](./part-2.md).
 | File | What it holds | Link |
 |---|---|---|
 | `package.json` | npm name, version, exports, scripts, Node >= 22 | [part 1](./part-1.md#packagejson--npm-package-description) |
-| `src/auth.ts` | sign in, sessions, the one door `Auth.call` | [part 1](./part-1.md#srcauthts--sign-in-sessions-and-the-one-door-every-other-module-calls-through) |
+| `src/auth.ts` | sign in, sessions, a forgotten password, proving and changing the email, the one door `Auth.call` | [part 1](./part-1.md#srcauthts--sign-in-sessions-and-the-one-door-every-other-module-calls-through) |
 | `src/cache.ts` | fast key/value cache of the game | [part 1](./part-1.md#srccachets--fast-keyvalue-cache-of-the-game) |
 | `src/client.ts` | the `Ansekai` object, wires everything | [part 1](./part-1.md#srcclientts--the-ansekai-object-where-everything-is-wired) |
 | `src/content.ts` | texts in many languages and remote config | [part 1](./part-1.md#srccontentts--texts-in-many-languages-and-remote-config) |

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.0
+
+- Added: `auth.forgotPassword` and `auth.resetPassword`, `auth.verifyEmail`, `auth.changeEmail` and `auth.confirmEmail`. The codes come from the mail account a game connects in the panel. The player has `verified` once the email is proven. Needs a server of 1.21.
+- Changed: `auth.me` keeps the player it gets on the device, so an email that was proven on another device shows here too.
+
 ## 1.3.2
 
 - Fixed: a new connection carries no call before the server answered on it once. On a network that lets a WebSocket, WebTransport or, in Node, a TCP or UDP port open and swallows what goes on it, no write is lost there anymore and none waits its whole time: the calls go over HTTP meanwhile. The first answer has 2 seconds, up to 5 where the way to the server is slow. The question costs one round trip and no limit, every server since 1.14 answers it before it counts anything.

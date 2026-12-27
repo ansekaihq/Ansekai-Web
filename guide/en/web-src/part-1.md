@@ -36,7 +36,7 @@ Order that matters: the client is created, then `auth` signs a player in (module
 
 ### `package.json` — npm package description
 
-Name `@ansekai/web`, version `1.3.2`, MIT license, `"type": "module"` (ES modules only). `main`/`types`/`exports["."]` point to `dist/index.js` and `dist/index.d.ts`. The `browser` field replaces `./dist/link.js` with `./dist/link-browser.js`, so bundlers never pull `node:` modules into a browser bundle. `sideEffects: false` lets bundlers drop unused code. `files: ["dist"]` means only the build output is published. `engines.node >= 22`. The `jsdelivr` and `unpkg` fields point to `dist/index.js` so CDNs serve the same file. `publishConfig.access` is `public`. Dev dependencies: `@types/node` and `typescript`.
+Name `@ansekai/web`, version `1.4.0`, MIT license, `"type": "module"` (ES modules only). `main`/`types`/`exports["."]` point to `dist/index.js` and `dist/index.d.ts`. The `browser` field replaces `./dist/link.js` with `./dist/link-browser.js`, so bundlers never pull `node:` modules into a browser bundle. `sideEffects: false` lets bundlers drop unused code. `files: ["dist"]` means only the build output is published. `engines.node >= 22`. The `jsdelivr` and `unpkg` fields point to `dist/index.js` so CDNs serve the same file. `publishConfig.access` is `public`. Dev dependencies: `@types/node` and `typescript`.
 
 #### Scripts
 - `build`: removes `dist` then runs `tsc`.
@@ -49,10 +49,16 @@ Name `@ansekai/web`, version `1.3.2`, MIT license, `"type": "module"` (ES module
 Each game has one `Auth`. It keeps the session (token + player + expiry) in memory and in `SessionStorage` under the key `ansekai.<gameKey>.session`. Other modules never touch the token; they call `Auth.call`.
 
 #### `Player` (type)
-`{ id, email, guest }`. `email` is null for a guest.
+`{ id, email, guest, verified? }`. `email` is null for a guest. `verified` is true once the player proved the email with a code; a server before 1.21 doesn't send it, so it can be missing.
+
+#### `EmailChange` (type)
+`{ ticket, currentCode }`, what `changeEmail` gives. `currentCode` true means that the address the account has now got a code of its own too, and `confirmEmail` needs both.
 
 #### `Session`, `SignedIn`, `AuthListener` (private types)
 `Session` is `{ token, player, expiresAt }` (`expiresAt` null means it never ends). `SignedIn` is the same shape (what the server answers to a sign in). `AuthListener` is a function that gets the player or null.
+
+#### `here()` (private function)
+The language of the browser (`navigator.language`), or an empty text where there is none. It is the default language of the three calls that send a mail.
 
 #### `Auth` (class)
 Created by `Ansekai` in `client.ts`; also used by `Data`, `Cache`, `Plugins`, `Storage`, `Realtime`, `Rooms`. Fields: `connection`, `storage`, `storageKey`, `listeners` (a Set), `session`, and `restoring` (a promise so the saved session is read only once).
@@ -78,14 +84,30 @@ Calls `auth.upgrade` (needs a session) and then `keep`. A guest becomes a full a
 #### `Auth.upgradeGoogle(idToken)`
 Same but with a Google token.
 
-#### `Auth.keep(params)` (private)
-Upgrades the guest: calls `auth.upgrade` through `call`, then puts the new player into the session that asked for it and saves it. When the game signed someone else in meanwhile that session stays as it is. Returns the player of the answer. Used by `upgrade` and `upgradeGoogle`.
+#### `Auth.forgotPassword(email, language = here())`
+For a player who forgot the password. Sends `auth.forgot` with `{ email, locale }` straight through the `Connection`, no session is needed. Returns the ticket, a text the game keeps until the player typed the code of the mail. The server answers the same for an address nobody has, so a game can't tell the player whether the account exists. `language` is one like `tr` or `en-US`: a text that starts with `tr` gives a Turkish mail, everything else an English one. Errors: `mail_off` when the game has no mail account in the panel that can send now, `method_disabled` when email and password is off, `invalid_email`, `rate_limited`.
+
+#### `Auth.resetPassword(ticket, code, password)`
+Sends `auth.reset` with the ticket and the code of the mail and sets the new password. It returns nothing and signs nobody in: every session of the player ends, the game calls `login` with the new password. The code counts in small or large letters and with spaces. Errors: `wrong_code`, `code_expired` (after five wrong codes, when the ticket is too old or was used), `invalid_password` (8 to 128 characters, this one costs no try).
+
+#### `Auth.verifyEmail(language = here())`
+Sends `auth.verify` through `call`, so it needs a session. The server mails a code to the email of the player and the call returns the ticket for `confirmEmail`. Errors: `no_email` for a guest, `already_verified`, `invalid_email` when no mail can go to the address, `mail_off`, `rate_limited`.
+
+#### `Auth.changeEmail(email, password, language = here())`
+Asks to move the account to another email. Sends `auth.email` through `call` and returns an `EmailChange`. The password proves who asks, a session alone is not enough. The new address gets a code. When the player proved the old address before, that one gets a code too and `currentCode` is true. Nothing changes until `confirmEmail`. Errors: `invalid_credentials`, `invalid_email` (also for the address the account has already), `email_taken`, `verify_first` (an account without a password proves its email first), `no_email` for a guest, `mail_off`, `rate_limited`.
+
+#### `Auth.confirmEmail(ticket, code, currentCode?)`
+Finishes `verifyEmail` or `changeEmail`. It goes through `keep` with the method `auth.confirm`: the player of the session is replaced by the one of the answer (`verified` is true, after a change `email` is the new one), the session is saved and the listeners hear it. This session goes on; after a change of the email every other session of the player ends. `currentCode` is the code of the old address and is left out when nothing asked for it. Errors: `wrong_code`, `code_expired`, `email_taken` when somebody took the new address meanwhile.
+
+#### `Auth.keep(params, method = "auth.upgrade")` (private)
+For calls after which the player is another one and the session goes on. Calls `method` through `call`, then puts the new player into the session that asked for it, saves it and announces. When the game signed someone else in meanwhile that session stays as it is. Returns the player of the answer. Used by `upgrade` and `upgradeGoogle` with `auth.upgrade` and by `confirmEmail` with `auth.confirm`.
 
 #### `Auth.logout()`
 Signs out: the player is gone from this device at once, then `auth.logout` tells the server. It takes a turn like a sign in, so the answer of a sign in the game asked for before it signs nobody in. Without a session no call goes out.
 
 #### `Auth.me()`
 Asks `auth.me` and returns the player or null. On `not_signed_in` or `token_expired` it calls `finish`; `not_signed_in` returns null, `token_expired` is rethrown once. Other errors are rethrown.
+When the player of the answer is another one than the saved one, for example with an email that was proven on another device, it is put into the session and saved. The listeners hear nothing of it, because nobody signed in or out here.
 Only the session it asked about ends with `not_signed_in` or `token_expired`, one that came meanwhile stays.
 
 #### `Auth.currentPlayer` (getter)
@@ -253,7 +275,7 @@ Calls through `Auth.call`, unwraps `entry`.
 ### `src/errors.ts` — every error the SDK throws
 
 #### `messages` (constant)
-A map from error code to a human sentence (for example `invalid_key`, `email_taken`, `token_expired`, `rate_limited`, `busy`, `version_conflict`, `file_not_found`, `link_expired`, `network_error`, `timeout`, `wrong_home` for a home this client can not go to, `invalid_url` for a room at an address that does not count). A code that is not listed gets `The server said <code>.` Not every code the server can send is in the map; rooms codes such as `room_not_found` use the fallback sentence. Note: the code `unsupported_encryption` thrown in `link.ts` is also not in the map.
+A map from error code to a human sentence (for example `invalid_key`, `email_taken`, `wrong_code`, `code_expired`, `token_expired`, `rate_limited`, `busy`, `version_conflict`, `file_not_found`, `link_expired`, `network_error`, `timeout`, `wrong_home` for a home this client can not go to, `invalid_url` for a room at an address that does not count). A code that is not listed gets `The server said <code>.` Not every code the server can send is in the map; rooms codes such as `room_not_found` use the fallback sentence. Note: the code `unsupported_encryption` thrown in `link.ts` is also not in the map.
 
 #### `AnsekaiError` (class, extends `Error`)
 Fields: `code` (for programs), `status` (HTTP status, 0 if none), `retryAfter` (seconds, 0 if none), and optional `protocol`, `browser`, `lane` (hints the server may attach to a refused call: the connection the module wants, what a browser takes for TCP/UDP, a road of its own). `name` is `"AnsekaiError"`. The `message` is for people. Thrown by every module; check `error.code`.
@@ -385,7 +407,7 @@ When the home doesn't answer, the origin is asked where the game lives now in an
 
 ### `src/index.ts` — public exports
 
-Re-exports: `Auth`, `Player`; `Cache` and types; `Content`; `Room`, `Rooms` and room types (`MatchOptions`, `RoomClosed`, `RoomConnection`, `RoomFormat`, `RoomInfo`, `RoomRegion`, `Rotation`, `StateChange`, `SyncAuthority`, `SyncOptions`, `SyncPose`, `SyncSpawned`); `Vector3` (wire.ts); `WebTransportInfo` type; `Ansekai`, `createClient`, `ClientOptions`; `Data` and types; `AnsekaiError`; `Timeline`, `lerp`, `Moment`; `Storage` and file types; `Plugins`; `Realtime` and its types; `browserStorage`, `memoryStorage`, `SessionStorage`; the `Protocol` type. Anything not listed (like `Connection`, `request`, `locate`) is internal.
+Re-exports: `Auth`, `Player`, `EmailChange`; `Cache` and types; `Content`; `Room`, `Rooms` and room types (`MatchOptions`, `RoomClosed`, `RoomConnection`, `RoomFormat`, `RoomInfo`, `RoomRegion`, `Rotation`, `StateChange`, `SyncAuthority`, `SyncOptions`, `SyncPose`, `SyncSpawned`); `Vector3` (wire.ts); `WebTransportInfo` type; `Ansekai`, `createClient`, `ClientOptions`; `Data` and types; `AnsekaiError`; `Timeline`, `lerp`, `Moment`; `Storage` and file types; `Plugins`; `Realtime` and its types; `browserStorage`, `memoryStorage`, `SessionStorage`; the `Protocol` type. Anything not listed (like `Connection`, `request`, `locate`) is internal.
 
 ### `src/link-browser.ts` — empty stand-in for `link.ts` in browsers
 
@@ -798,11 +820,14 @@ Empties.
 | Session key | `ansekai.<gameKey>.session` | saved session |
 | Home key | `ansekai.<gameKey>.home` | `{origin, home}`: the remembered home and the address it belongs to |
 | Content key | `ansekai.content.<gameKey>.<language>` | saved content |
+| default language of a mail | `navigator.language`, else empty (English) | `forgotPassword`, `verifyEmail`, `changeEmail` |
 | Limits in messages | value 12 KB, 100 keys, 32 subscriptions, key 1 to 128 chars, link life 1 s to 7 days | enforced by the server |
 
 ## Things that bite
 
 - `Auth.currentPlayer` is null until the saved session has been read. Call `await client.auth.token()` or use `onChange` first.
+- A ticket of `forgotPassword`, `verifyEmail` or `changeEmail` is not saved by the SDK. A game that wants the player to go on after a restart keeps it, or asks for a new code.
+- `resetPassword` signs nobody in and ends every session of the player, also the one of this device. Call `login` after it.
 - A expired session shows up only when the server says so (`token_expired`); `restore` does not check dates.
 - `locate` runs once per client and asks the address the game was given every time, so a wrong note lives until the next start at most. While the game runs, a 421 or a home that stops answering moves it.
 - `Rooms.join` tickets are single use; that is why the WebTransport fallback asks for a new one.

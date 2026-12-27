@@ -213,6 +213,18 @@ The answer comes after a `logout`, then after another `guest`: it throws `aborte
 #### `an upgrade that ends late doesn't rename the player who is here now`
 The answer of the old guest changes nothing of the new one.
 
+#### `a forgotten password is set anew with a ticket and a code, without a session`
+`forgotPassword("hero@example.com", "tr")` sends `{ email, locale: "tr" }` to `/api/players/forgot` and gives the ticket. `resetPassword` sends ticket, code and password to `/api/players/reset` and returns nothing. Nobody is signed in after it.
+
+#### `a code that is wrong is an error with its name`
+400 with `wrong_code` rejects with an `AnsekaiError` of that code.
+
+#### `a proven email changes the player and keeps the session`
+`verifyEmail` without a session rejects `not_signed_in`. After a login it gives the ticket, `changeEmail` gives `{ ticket, currentCode }` and sends the language of the runtime as `locale`. `confirmEmail` sends ticket, code and `currentCode` with the token of the session; the player is the new one, the saved token stays, and the listener hears the new email.
+
+#### `me brings what changed on another device and tells no listener`
+The answer of `me` has `verified: true`: `currentPlayer` and the saved session have it too, and the listener heard only the player from before.
+
 ### `test/browser.test.mjs` — how `Connection` picks a browser road (webtransport / websocket / http)
 
 Uses `Connection` from `dist/transport.js` directly. Idea: a module set to TCP or UDP names the roads a browser may use instead (the "browser" list); the connection tries them in order. Helpers: `settle()` waits 10 ms (the move to another road happens in the background after the first call); `road(protocol, answer)` makes a fake road with `send` and `close`; `opener(failing)` returns `{asked, open}` where `open(protocol)` records the protocol and throws `AnsekaiError("network_error")` if it is in `failing`. The third `Connection` argument is the list of roads this runtime can open.

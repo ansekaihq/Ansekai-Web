@@ -380,3 +380,55 @@ test("an upgrade that ends late doesn't rename the player who is here now", asyn
   assert.equal((await upgraded).id, "old");
   assert.equal(ansekai.auth.currentPlayer.id, "new");
 });
+
+test("a forgotten password is set anew with a ticket and a code, without a session", async () => {
+  const { ansekai, server } = client({ "/api/players/forgot": { body: { ticket: "one" } }, "/api/players/reset": { body: {} } });
+
+  assert.equal(await ansekai.auth.forgotPassword("hero@example.com", "tr"), "one");
+  assert.equal(await ansekai.auth.resetPassword("one", "ABCD EFGH", "a new password"), undefined);
+  assert.deepEqual(JSON.parse(server.calls[0].body), { email: "hero@example.com", locale: "tr" });
+  assert.deepEqual(JSON.parse(server.calls[1].body), { ticket: "one", code: "ABCD EFGH", password: "a new password" });
+  assert.equal(ansekai.auth.currentPlayer, null);
+});
+
+test("a code that is wrong is an error with its name", async () => {
+  const { ansekai } = client({ "/api/players/reset": { status: 400, body: { error: "wrong_code" } } });
+
+  await assert.rejects(ansekai.auth.resetPassword("one", "ABCD EFGH", "a new password"), (error) => error instanceof AnsekaiError && error.code === "wrong_code");
+});
+
+test("a proven email changes the player and keeps the session", async () => {
+  const moved = { id: "1", email: "new@example.com", guest: false, verified: true };
+  const { ansekai, server, storage } = client({
+    "/api/players/login": { body: { player, token: "t" } },
+    "/api/players/verify": { body: { ticket: "one" } },
+    "/api/players/email": { body: { ticket: "two", currentCode: true } },
+    "/api/players/confirm": { body: { player: moved } },
+  });
+  const heard = [];
+
+  await assert.rejects(ansekai.auth.verifyEmail(), (error) => error.code === "not_signed_in");
+  await ansekai.auth.login("hero@example.com", "secret pass");
+  ansekai.auth.onChange((now) => heard.push(now?.email));
+  assert.equal(await ansekai.auth.verifyEmail(), "one");
+  assert.deepEqual(await ansekai.auth.changeEmail("new@example.com", "secret pass"), { ticket: "two", currentCode: true });
+  assert.equal(JSON.parse(server.calls.at(-1).body).locale, globalThis.navigator?.language ?? "");
+  assert.deepEqual(await ansekai.auth.confirmEmail("two", "ABCD EFGH", "JKLM NPQR"), moved);
+  assert.deepEqual(JSON.parse(server.calls.at(-1).body), { ticket: "two", code: "ABCD EFGH", currentCode: "JKLM NPQR" });
+  assert.equal(server.calls.at(-1).headers.Authorization, "Bearer t");
+  assert.deepEqual(ansekai.auth.currentPlayer, moved);
+  assert.equal(JSON.parse(await storage.get("ansekai.key.session")).token, "t");
+  assert.equal(heard.at(-1), "new@example.com");
+});
+
+test("me brings what changed on another device and tells no listener", async () => {
+  const { ansekai, storage } = client({ "/api/players/login": { body: { player, token: "t" } }, "/api/players/me": { body: { player: { ...player, verified: true } } } });
+  const heard = [];
+
+  await ansekai.auth.login("hero@example.com", "secret pass");
+  ansekai.auth.onChange((now) => heard.push(now));
+  await ansekai.auth.me();
+  assert.equal(ansekai.auth.currentPlayer.verified, true);
+  assert.equal(JSON.parse(await storage.get("ansekai.key.session")).player.verified, true);
+  assert.equal(heard.length, 1);
+});

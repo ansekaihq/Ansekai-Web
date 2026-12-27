@@ -36,7 +36,7 @@ client.rooms.join(id)  -> ticket -> link (Node) | WebTransport | WebSocket -> Ro
 
 ### `package.json` — npm paketi açıklaması
 
-Ad `@ansekai/web`, sürüm `1.3.2`, MIT lisansı, `"type": "module"` (yalnızca ES modülleri). `main`/`types`/`exports["."]` alanları `dist/index.js` ve `dist/index.d.ts` dosyalarına işaret eder. `browser` alanı `./dist/link.js` dosyasını `./dist/link-browser.js` ile değiştirir; böylece paketleyiciler (bundler) bir tarayıcı paketine hiçbir zaman `node:` modülleri çekmez. `sideEffects: false`, paketleyicilerin kullanılmayan kodu atmasına izin verir. `files: ["dist"]` yalnızca derleme çıktısının yayımlandığı anlamına gelir. `engines.node >= 22`. `jsdelivr` ve `unpkg` alanları `dist/index.js` dosyasına işaret eder; böylece CDN'ler aynı dosyayı sunar. `publishConfig.access` `public`'tir. Geliştirme bağımlılıkları: `@types/node` ve `typescript`.
+Ad `@ansekai/web`, sürüm `1.4.0`, MIT lisansı, `"type": "module"` (yalnızca ES modülleri). `main`/`types`/`exports["."]` alanları `dist/index.js` ve `dist/index.d.ts` dosyalarına işaret eder. `browser` alanı `./dist/link.js` dosyasını `./dist/link-browser.js` ile değiştirir; böylece paketleyiciler (bundler) bir tarayıcı paketine hiçbir zaman `node:` modülleri çekmez. `sideEffects: false`, paketleyicilerin kullanılmayan kodu atmasına izin verir. `files: ["dist"]` yalnızca derleme çıktısının yayımlandığı anlamına gelir. `engines.node >= 22`. `jsdelivr` ve `unpkg` alanları `dist/index.js` dosyasına işaret eder; böylece CDN'ler aynı dosyayı sunar. `publishConfig.access` `public`'tir. Geliştirme bağımlılıkları: `@types/node` ve `typescript`.
 
 #### Scripts
 - `build`: `dist` klasörünü siler, sonra `tsc` çalıştırır.
@@ -49,10 +49,16 @@ Ad `@ansekai/web`, sürüm `1.3.2`, MIT lisansı, `"type": "module"` (yalnızca 
 Her oyunun bir `Auth`'u vardır. Oturumu (token + oyuncu + son kullanma zamanı) bellekte ve `SessionStorage` içinde `ansekai.<gameKey>.session` anahtarıyla tutar. Diğer modüller token'a hiç dokunmaz; `Auth.call`'u çağırırlar.
 
 #### `Player` (tip)
-`{ id, email, guest }`. Misafir (guest) için `email` null'dır.
+`{ id, email, guest, verified? }`. Misafir (guest) için `email` null'dır. `verified`, oyuncu e-postasını bir kodla kanıtladıysa true'dur; 1.21'den eski bir sunucu bunu göndermez, o yüzden alan hiç olmayabilir.
+
+#### `EmailChange` (tip)
+`{ ticket, currentCode }`, `changeEmail`'in verdiği cevap. `currentCode` true ise hesabın şu anki adresine de ayrı bir kod gitmiştir ve `confirmEmail` ikisini de ister.
 
 #### `Session`, `SignedIn`, `AuthListener` (özel tipler)
 `Session`, `{ token, player, expiresAt }` biçimindedir (`expiresAt` null ise hiç bitmez). `SignedIn` aynı şekle sahiptir (sunucunun oturum açmaya verdiği cevap). `AuthListener`, oyuncuyu veya null'ı alan bir fonksiyondur.
+
+#### `here()` (özel fonksiyon)
+Tarayıcının dili (`navigator.language`), böyle bir şey yoksa boş metin. E-posta gönderen üç çağrının varsayılan dilidir.
 
 #### `Auth` (sınıf)
 `client.ts` içinde `Ansekai` tarafından oluşturulur; ayrıca `Data`, `Cache`, `Plugins`, `Storage`, `Realtime`, `Rooms` tarafından da kullanılır. Alanlar: `connection`, `storage`, `storageKey`, `listeners` (bir Set), `session` ve `restoring` (kayıtlı oturumun yalnızca bir kez okunması için bir promise).
@@ -78,14 +84,30 @@ Google Identity Services token'ıyla `auth.google` gönderir. Yeni bir Google he
 #### `Auth.upgradeGoogle(idToken)`
 Aynısı, ama Google token'ıyla.
 
-#### `Auth.keep(params)` (özel)
-Misafiri yükseltir: `call` üzerinden `auth.upgrade` çağırır, sonra yeni oyuncuyu bunu isteyen oturuma koyar ve kaydeder. Oyun bu arada başkasını içeri aldıysa o oturum olduğu gibi kalır. Cevaptaki oyuncuyu döndürür. `upgrade` ve `upgradeGoogle` kullanır.
+#### `Auth.forgotPassword(email, language = here())`
+Parolasını unutan oyuncu için. `{ email, locale }` ile `auth.forgot` gönderir, bunu doğrudan `Connection` üzerinden yapar ve oturum gerekmez. Bileti (ticket) döndürür; oyun bu metni, oyuncu e-postadaki kodu yazana kadar tutar. Sunucu, kimsenin kullanmadığı bir adrese de aynı cevabı verir, bu yüzden oyun hesabın var olup olmadığını söyleyemez. `language`, `tr` ya da `en-US` gibi bir metindir: `tr` ile başlayan Türkçe, geri kalan her şey İngilizce e-posta verir. Hatalar: oyunun panelde şu anda gönderebilecek bir e-posta hesabı yoksa `mail_off`, e-posta ve parola kapalıysa `method_disabled`, `invalid_email`, `rate_limited`.
+
+#### `Auth.resetPassword(ticket, code, password)`
+Bilet ve e-postadaki kodla `auth.reset` gönderir ve yeni parolayı koyar. Bir şey döndürmez ve kimseyi içeri almaz: oyuncunun bütün oturumları biter, oyun yeni parolayla `login` çağırır. Kod küçük ya da büyük harfle ve boşluklarla yazılabilir. Hatalar: `wrong_code`, `code_expired` (beş yanlış koddan sonra, bilet çok eskiyse ya da kullanıldıysa), `invalid_password` (8 ile 128 karakter arası, bu hata deneme harcamaz).
+
+#### `Auth.verifyEmail(language = here())`
+`auth.verify`'ı `call` üzerinden gönderir, yani oturum gerekir. Sunucu oyuncunun e-postasına bir kod yollar, çağrı da `confirmEmail` için bileti döndürür. Hatalar: misafir için `no_email`, `already_verified`, adrese e-posta gidemiyorsa `invalid_email`, `mail_off`, `rate_limited`.
+
+#### `Auth.changeEmail(email, password, language = here())`
+Hesabı başka bir e-postaya taşımayı ister. `auth.email`'i `call` üzerinden gönderir ve bir `EmailChange` döndürür. İsteyenin kim olduğunu parola kanıtlar, tek başına oturum yetmez. Yeni adrese bir kod gider. Oyuncu eski adresini daha önce kanıtladıysa oraya da bir kod gider ve `currentCode` true olur. `confirmEmail`'e kadar hiçbir şey değişmez. Hatalar: `invalid_credentials`, `invalid_email` (hesabın zaten kullandığı adres için de), `email_taken`, `verify_first` (parolası olmayan hesap önce e-postasını kanıtlar), misafir için `no_email`, `mail_off`, `rate_limited`.
+
+#### `Auth.confirmEmail(ticket, code, currentCode?)`
+`verifyEmail` ya da `changeEmail` işini bitirir. `keep`'ten `auth.confirm` metoduyla geçer: oturumdaki oyuncunun yerine cevaptaki gelir (`verified` true'dur, değişiklikten sonra `email` yeni adrestir), oturum kaydedilir ve dinleyiciler bunu duyar. Bu oturum devam eder; e-posta değiştiyse oyuncunun diğer bütün oturumları biter. `currentCode` eski adresin kodudur, istenmediyse verilmez. Hatalar: `wrong_code`, `code_expired`, bu arada başkası yeni adresi aldıysa `email_taken`.
+
+#### `Auth.keep(params, method = "auth.upgrade")` (özel)
+Oyuncunun değiştiği ama oturumun devam ettiği çağrılar için. `method`'u `call` üzerinden çağırır, sonra yeni oyuncuyu bunu isteyen oturuma koyar, kaydeder ve duyurur. Oyun bu arada başkasını içeri aldıysa o oturum olduğu gibi kalır. Cevaptaki oyuncuyu döndürür. `upgrade` ve `upgradeGoogle` bunu `auth.upgrade` ile, `confirmEmail` ise `auth.confirm` ile kullanır.
 
 #### `Auth.logout()`
 Çıkış yapar: oyuncu bu cihazdan hemen gider, sonra `auth.logout` sunucuya söyler. Bir giriş gibi sıra alır, böylece oyunun ondan önce istediği bir girişin cevabı kimseyi içeri almaz. Oturum yoksa çağrı gitmez.
 
 #### `Auth.me()`
 `auth.me` sorar ve oyuncuyu ya da null döndürür. `not_signed_in` veya `token_expired` durumunda `finish` çağırır; `not_signed_in` null döndürür, `token_expired` bir kez yeniden fırlatılır. Diğer hatalar yeniden fırlatılır.
+Cevaptaki oyuncu kayıtlı olandan farklıysa, örneğin e-posta başka bir cihazda kanıtlandıysa, oturuma konur ve kaydedilir. Burada kimse girip çıkmadığı için dinleyiciler bunu duymaz.
 `not_signed_in` ya da `token_expired` ile yalnızca sorduğu oturum biter, bu arada gelen bir oturum kalır.
 
 #### `Auth.currentPlayer` (getter)
@@ -253,7 +275,7 @@ Kayıtlı JSON'u ayrıştırır; yalnızca bir etag'i ve metinli bir bundle'ı v
 ### `src/errors.ts` — SDK'nın fırlattığı tüm hatalar
 
 #### `messages` (sabit)
-Hata kodundan insan cümlesine bir harita (örneğin `invalid_key`, `email_taken`, `token_expired`, `rate_limited`, `busy`, `version_conflict`, `file_not_found`, `link_expired`, `network_error`, `timeout`, bu istemcinin gidemeyeceği bir home için `wrong_home`, sayılmayan bir adresteki oda için `invalid_url`). Listede olmayan bir kod `The server said <code>.` alır. Sunucunun gönderebileceği her kod haritada yoktur; `room_not_found` gibi oda kodları yedek cümleyi kullanır. Not: `link.ts` içinde fırlatılan `unsupported_encryption` kodu da haritada yoktur.
+Hata kodundan insan cümlesine bir harita (örneğin `invalid_key`, `email_taken`, `wrong_code`, `code_expired`, `token_expired`, `rate_limited`, `busy`, `version_conflict`, `file_not_found`, `link_expired`, `network_error`, `timeout`, bu istemcinin gidemeyeceği bir home için `wrong_home`, sayılmayan bir adresteki oda için `invalid_url`). Listede olmayan bir kod `The server said <code>.` alır. Sunucunun gönderebileceği her kod haritada yoktur; `room_not_found` gibi oda kodları yedek cümleyi kullanır. Not: `link.ts` içinde fırlatılan `unsupported_encryption` kodu da haritada yoktur.
 
 #### `AnsekaiError` (sınıf, `Error`'ı genişletir)
 Alanlar: `code` (programlar için), `status` (HTTP durumu, yoksa 0), `retryAfter` (saniye, yoksa 0) ve isteğe bağlı `protocol`, `browser`, `lane` (sunucunun reddedilen bir çağrıya ekleyebileceği ipuçları: modülün istediği bağlantı, bir tarayıcının TCP/UDP yerine ne kullandığı, kendine ait bir yol). `name` `"AnsekaiError"`'dır. `message` insanlar içindir. Her modül tarafından fırlatılır; `error.code`'a bakın.
@@ -385,7 +407,7 @@ Home cevap vermediğinde origin'e oyunun şimdi nerede yaşadığı her durumda 
 
 ### `src/index.ts` — herkese açık dışa aktarımlar
 
-Yeniden dışa aktarır: `Auth`, `Player`; `Cache` ve tipleri; `Content`; `Room`, `Rooms` ve oda tipleri (`MatchOptions`, `RoomClosed`, `RoomConnection`, `RoomFormat`, `RoomInfo`, `RoomRegion`, `Rotation`, `StateChange`, `SyncAuthority`, `SyncOptions`, `SyncPose`, `SyncSpawned`); `Vector3` (wire.ts); `WebTransportInfo` tipi; `Ansekai`, `createClient`, `ClientOptions`; `Data` ve tipleri; `AnsekaiError`; `Timeline`, `lerp`, `Moment`; `Storage` ve dosya tipleri; `Plugins`; `Realtime` ve tipleri; `browserStorage`, `memoryStorage`, `SessionStorage`; `Protocol` tipi. Listede olmayan her şey (`Connection`, `request`, `locate` gibi) içseldir.
+Yeniden dışa aktarır: `Auth`, `Player`, `EmailChange`; `Cache` ve tipleri; `Content`; `Room`, `Rooms` ve oda tipleri (`MatchOptions`, `RoomClosed`, `RoomConnection`, `RoomFormat`, `RoomInfo`, `RoomRegion`, `Rotation`, `StateChange`, `SyncAuthority`, `SyncOptions`, `SyncPose`, `SyncSpawned`); `Vector3` (wire.ts); `WebTransportInfo` tipi; `Ansekai`, `createClient`, `ClientOptions`; `Data` ve tipleri; `AnsekaiError`; `Timeline`, `lerp`, `Moment`; `Storage` ve dosya tipleri; `Plugins`; `Realtime` ve tipleri; `browserStorage`, `memoryStorage`, `SessionStorage`; `Protocol` tipi. Listede olmayan her şey (`Connection`, `request`, `locate` gibi) içseldir.
 
 ### `src/link-browser.ts` — tarayıcılarda `link.ts` yerine geçen boş dosya
 
@@ -798,11 +820,14 @@ Boşaltır.
 | Oturum anahtarı | `ansekai.<gameKey>.session` | kayıtlı oturum |
 | Home anahtarı | `ansekai.<gameKey>.home` | `{origin, home}`: hatırlanan home ve ait olduğu adres |
 | Content anahtarı | `ansekai.content.<gameKey>.<language>` | kayıtlı içerik |
+| e-postanın varsayılan dili | `navigator.language`, yoksa boş (İngilizce) | `forgotPassword`, `verifyEmail`, `changeEmail` |
 | Mesajlardaki sınırlar | değer 12 KB, 100 anahtar, 32 abonelik, anahtar 1 ile 128 karakter, link ömrü 1 sn ile 7 gün | sunucu uygular |
 
 ## Can yakan noktalar
 
 - `Auth.currentPlayer`, kayıtlı oturum okunana kadar null'dır. Önce `await client.auth.token()` çağırın ya da `onChange` kullanın.
+- SDK, `forgotPassword`, `verifyEmail` ve `changeEmail` biletini kaydetmez. Oyuncunun yeniden açılıştan sonra devam etmesini isteyen oyun bileti kendisi saklar ya da yeni bir kod ister.
+- `resetPassword` kimseyi içeri almaz ve oyuncunun bütün oturumlarını bitirir, bu cihazdakini de. Ardından `login` çağırın.
 - Süresi dolmuş bir oturum yalnızca sunucu söylediğinde (`token_expired`) ortaya çıkar; `restore` tarihleri kontrol etmez.
 - `locate` istemci başına bir kez çalışır ve her seferinde oyuna verilen adrese sorar; yanlış bir not en fazla bir sonraki açılışa kadar yaşar. Oyun çalışırken bir 421 ya da cevap vermeyi kesen bir home onu taşır.
 - `Rooms.join` biletleri tek kullanımlıktır; WebTransport yedeğinin yeni bir bilet istemesinin nedeni budur.

@@ -48,7 +48,7 @@ Aşağıdaki yollar bölüm dosyalarında yazıldığı gibidir. "test" satırla
 | `Ansekai/SDKs/web/examples/open-world/isles.luau` | elle yazılmış room template | [part-1.md](part-1.md#ansekaisdkswebexamplesopen-worldislesluau--isles-room-templatei-elle-yazılmış) |
 | `Ansekai/SDKs/web/examples/open-world/serve.mjs` | statik sunucu, port 5174 | [part-1.md](part-1.md#ansekaisdkswebexamplesopen-worldservemjs--statik-sunucu) |
 | `examples/open-world/world.js` | three.js ile ada, avatar, eşya, hareket (class World) | [part-2.md](part-2.md#examplesopen-worldworldjs--adaların-avatarların-eşyaların-threejs-ile-çizimi-ve-yerel-oyuncu-hareketi) |
-| `test/auth.test.mjs` | auth modülü: giriş, oturum, hatalar, yeniden deneme, zaman aşımı, misafir | [part-2.md](part-2.md#testauthtestmjs--auth-modülü-giriş-oturum-saklama-hatalar-yeniden-deneme-zaman-aşımı-misafir) |
+| `test/auth.test.mjs` | auth modülü: giriş, oturum, hatalar, yeniden deneme, zaman aşımı, misafir, e-postayla gelen kodlar | [part-2.md](part-2.md#testauthtestmjs--auth-modülü-giriş-oturum-saklama-hatalar-yeniden-deneme-zaman-aşımı-misafir) |
 | `test/browser.test.mjs` | Connection'ın webtransport, websocket veya http seçmesi | [part-2.md](part-2.md#testbrowsertestmjs--connectionın-bir-tarayıcı-yolunu-nasıl-seçtiği-webtransport--websocket--http) |
 | `test/cache.test.mjs` | cache modülü | [part-2.md](part-2.md#testcachetestmjs--cache-modülü) |
 | `test/content.test.mjs` | yerelleştirme metinleri ve uzak yapılandırma | [part-2.md](part-2.md#testcontenttestmjs--yerelleştirme-metinleri-ve-uzak-yapılandırma-content-modülü) |

@@ -63,7 +63,20 @@ Data.get -> Auth.call("data.get", params)
    <- body   (not_signed_in / token_expired -> Auth.finish: oturum her yerden gider)
 ```
 
-### 2.2 Bir şeridi başka yola taşıma
+### 2.2 E-postayla gelen kod
+
+```
+forgotPassword(email)        -> auth.forgot  (oturumsuz)   <- bilet
+   oyuncu kodu yazar         -> resetPassword(ticket, code, password) -> auth.reset ; bütün oturumlar biter, oyun login çağırır
+verifyEmail()                -> auth.verify  (oturumla)    <- bilet
+changeEmail(email, password) -> auth.email   (oturumla)    <- { ticket, currentCode }
+   oyuncu kodu/kodları yazar -> confirmEmail(ticket, code, currentCode?) -> auth.confirm
+                                keep(): oturumdaki oyuncu değişir, kaydedilir, dinleyicilere söylenir; token kalır
+```
+
+E-postanın dili `locale` olarak gider: oyunun verdiği dil ya da `navigator.language`. Biletleri ve kodları sunucu üretir ve kontrol eder, SDK yalnızca taşır ve ikisini de kaydetmez.
+
+### 2.3 Bir şeridi başka yola taşıma
 
 ```
 sunucu başlığı X-Ansekai-Protocol: websocket     (Answer ya da AnsekaiError içinde ipucu)
@@ -77,7 +90,7 @@ sunucu başlığı X-Ansekai-Protocol: websocket     (Answer ya da AnsekaiError 
    sunucu wrong_connection derse -> taşıma bitince bir kez daha gönder
 ```
 
-### 2.3 Realtime abonelik
+### 2.4 Realtime abonelik
 
 ```
 Realtime.subscribe(path, fn)
@@ -88,7 +101,7 @@ Realtime.subscribe(path, fn)
    lost()/timeout -> reconnect(): retryMs * rastgele(0.5..1) bekle, 30 sn'ye kadar ikiye katla, bağlan, refresh; bir abonelik 10 sn çalıştıktan sonra yine kısa
 ```
 
-### 2.4 Odaya katılma
+### 2.5 Odaya katılma
 
 ```
 Rooms.match(template)  -> POST /api/rooms/match, her 1 sn /api/rooms/current yokla
@@ -101,7 +114,7 @@ Rooms.join(roomId)     -> POST /api/rooms/join  => bilet + sunucu url + RoomInfo
    anlık görüntüler -> Timeline.push ; çizim -> Timeline.at(renderTime())
 ```
 
-### 2.5 Dosya baytları
+### 2.6 Dosya baytları
 
 ```
 Storage.upload/download -> Connection.transportOf("storage") + fileRoadOf("storage")
@@ -114,7 +127,7 @@ Storage.upload/download -> Connection.transportOf("storage") + fileRoadOf("stora
 
 | Durum | Nerede | Not |
 |---|---|---|
-| Oturum (token, oyuncu, bitiş) | `Auth` alanları; `SessionStorage` içinde `ansekai.<gameKey>.session` altında JSON | tarayıcıda `localStorage`, yoksa bellek; bir kez geri yüklenir |
+| Oturum (token, oyuncu, bitiş) | `Auth` alanları; `SessionStorage` içinde `ansekai.<gameKey>.session` altında JSON | tarayıcıda `localStorage`, yoksa bellek; bir kez geri yüklenir; sunucu daha yeni bir oyuncu biliyorsa `me` onu yerine koyar |
 | Home | `HttpOptions.url`, `{origin, home}` olarak `ansekai.<gameKey>.home` anahtarı | her açılışta ve ağ hatasından sonra sorulur; origin cevap vermezken kayıtlı olan kullanılır, başka bir origin'inki silinir |
 | Content paketi | anahtar `ansekai.content.<gameKey>.<language>` | `ETag` saklanır; çevrimdışıyken saklanan kullanılır |
 | Şeritler (aktif yol, istek, dinleyici, moving) | `Connection` içinde bellek | sayfa kapanınca kaybolur |
@@ -197,7 +210,7 @@ Testler `test/*.test.mjs` dosyalarıdır ve `npm test` ile çalışır (`tsc`, s
 
 | Dosya | Neyi kapsar |
 |---|---|
-| `auth.test.mjs` | giriş, kayıtlı ve süresi dolmuş oturumlar, geç gelen cevaplar, busy yeniden denemeleri, zaman aşımı, hatalar, upgrade, yol ipuçları |
+| `auth.test.mjs` | giriş, kayıtlı ve süresi dolmuş oturumlar, geç gelen cevaplar, busy yeniden denemeleri, zaman aşımı, hatalar, upgrade, unutulan parola, e-postayı kanıtlama ve değiştirme, yol ipuçları |
 | `data.test.mjs` | Player Data, pluginler, modül başına istekler |
 | `cache.test.mjs` | cache katmanı, bitişler, eksik ve alınmış anahtarlar |
 | `content.test.mjs` | diller, ETag, çevrimdışı, uzaktan yapılandırma |

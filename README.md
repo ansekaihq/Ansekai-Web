@@ -12,11 +12,11 @@ A page without a bundler loads it from a CDN as a module, pin the version:
 
 ```html
 <script type="module">
-  import { createClient } from "https://cdn.jsdelivr.net/npm/@ansekai/web@1.3.2/+esm";
+  import { createClient } from "https://cdn.jsdelivr.net/npm/@ansekai/web@1.4.0/+esm";
 </script>
 ```
 
-`https://unpkg.com/@ansekai/web@1.3.2/dist/index.js` and `https://esm.sh/@ansekai/web@1.3.2` serve the same files.
+`https://unpkg.com/@ansekai/web@1.4.0/dist/index.js` and `https://esm.sh/@ansekai/web@1.4.0` serve the same files.
 
 ## Use
 
@@ -66,8 +66,13 @@ A browser can't open TCP or UDP sockets, so it stays on HTTP or moves to WebSock
 | `auth.upgrade(email, password)` | Gives the guest of this device an email and a password, it keeps its id, its saves and its session. Needs email and password on too |
 | `auth.google(idToken)` | Signs in with the ID token Google gave the game, like the `credential` of Google Identity Services. The game must have Google on and the client ID in the panel. A player who registered the same email gets the account |
 | `auth.upgradeGoogle(idToken)` | Gives the guest of this device a Google account, it keeps its id, its saves and its session |
+| `auth.forgotPassword(email, language?)` | Mails a code to a player who forgot the password and gives a ticket. The mail is in the language of the browser or the one you name, English or Turkish. The answer is the same for an email nobody has. The game needs a mail account in the panel, `mail_off` says that it has none |
+| `auth.resetPassword(ticket, code, password)` | Sets a new password with the ticket and the code. Every session of the player ends, sign in with the new password after it |
+| `auth.verifyEmail(language?)` | Mails a code to the signed in player and gives a ticket for `confirmEmail` |
+| `auth.changeEmail(email, password, language?)` | Asks to move the account to another email and gives `{ ticket, currentCode }`. With `currentCode` the old address got a code too, both are needed |
+| `auth.confirmEmail(ticket, code, currentCode?)` | Finishes either of the two and gives the player, `verified` is true then. A wrong code is `wrong_code`. After five of them, or when the ticket is too old, it is `code_expired`. The mail says that its code works for 30 minutes |
 | `auth.logout()` | Signs out, the device forgets the player even if the server can't be reached |
-| `auth.me()` | Asks the server who is signed in, it throws `token_expired` when the session is over |
+| `auth.me()` | Asks the server who is signed in and keeps that player on the device, it throws `token_expired` when the session is over |
 | `auth.expiresAt` | When the session ends, `null` if it never ends |
 | `auth.currentPlayer` | The player of this device, without asking the server |
 | `auth.onChange(listener)` | Calls the listener now and on every change, the result stops it |

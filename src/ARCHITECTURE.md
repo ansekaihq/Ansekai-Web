@@ -63,7 +63,20 @@ Data.get -> Auth.call("data.get", params)
    <- body   (not_signed_in / token_expired -> Auth.finish: session gone everywhere)
 ```
 
-### 2.2 Moving a lane to another road
+### 2.2 A code by mail
+
+```
+forgotPassword(email)        -> auth.forgot  (no session)  <- ticket
+   player types the code     -> resetPassword(ticket, code, password) -> auth.reset ; every session ends, the game calls login
+verifyEmail()                -> auth.verify  (session)     <- ticket
+changeEmail(email, password) -> auth.email   (session)     <- { ticket, currentCode }
+   player types the code(s)  -> confirmEmail(ticket, code, currentCode?) -> auth.confirm
+                                keep(): player of the session replaced, saved, listeners told; the token stays
+```
+
+The language of the mail goes along as `locale`: the one the game names or `navigator.language`. The server makes and checks tickets and codes, the SDK only carries them and saves neither.
+
+### 2.3 Moving a lane to another road
 
 ```
 server header X-Ansekai-Protocol: websocket     (hint in Answer or in AnsekaiError)
@@ -77,7 +90,7 @@ server header X-Ansekai-Protocol: websocket     (hint in Answer or in AnsekaiErr
    server says wrong_connection -> send once more after the move
 ```
 
-### 2.3 Realtime subscribe
+### 2.4 Realtime subscribe
 
 ```
 Realtime.subscribe(path, fn)
@@ -88,7 +101,7 @@ Realtime.subscribe(path, fn)
    lost()/timeout -> reconnect(): wait retryMs * random(0.5..1), double up to 30 s, connect, refresh; short again after 10 s of a subscription that worked
 ```
 
-### 2.4 Joining a room
+### 2.5 Joining a room
 
 ```
 Rooms.match(template)  -> POST /api/rooms/match, poll /api/rooms/current every 1 s
@@ -101,7 +114,7 @@ Rooms.join(roomId)     -> POST /api/rooms/join  => ticket + server url + RoomInf
    snapshots -> Timeline.push ; drawing -> Timeline.at(renderTime())
 ```
 
-### 2.5 File bytes
+### 2.6 File bytes
 
 ```
 Storage.upload/download -> Connection.transportOf("storage") + fileRoadOf("storage")
@@ -114,7 +127,7 @@ Storage.upload/download -> Connection.transportOf("storage") + fileRoadOf("stora
 
 | State | Where | Notes |
 |---|---|---|
-| Session (token, player, expiry) | `Auth` fields, saved as JSON under `ansekai.<gameKey>.session` in `SessionStorage` | `localStorage` in browsers, memory otherwise; restored once |
+| Session (token, player, expiry) | `Auth` fields, saved as JSON under `ansekai.<gameKey>.session` in `SessionStorage` | `localStorage` in browsers, memory otherwise; restored once; `me` replaces the player when the server knows a newer one |
 | Home | `HttpOptions.url`, key `ansekai.<gameKey>.home` as `{origin, home}` | asked at every start and after a network failure; the stored one is used while the origin gives no answer, one of another origin is dropped |
 | Content bundle | key `ansekai.content.<gameKey>.<language>` | `ETag` kept; offline the kept one is used |
 | Lanes (active road, wish, listener, moving) | memory in `Connection` | lost on page close |
@@ -197,7 +210,7 @@ Tests are `test/*.test.mjs`, run by `npm test` (`tsc` then `node --test`). They 
 
 | File | What it covers |
 |---|---|
-| `auth.test.mjs` | login, saved and expired sessions, answers that come late, busy retries, timeout, errors, upgrade, road hints |
+| `auth.test.mjs` | login, saved and expired sessions, answers that come late, busy retries, timeout, errors, upgrade, forgotten password, proving and changing the email, road hints |
 | `data.test.mjs` | Player Data, plugins, per-module wishes |
 | `cache.test.mjs` | cache tier, ends, missing and taken keys |
 | `content.test.mjs` | languages, ETag, offline, remote config |

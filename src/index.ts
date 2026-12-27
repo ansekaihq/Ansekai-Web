@@ -1,4 +1,4 @@
-export { Auth, type Player } from "./auth.js";
+export { Auth, type EmailChange, type Player } from "./auth.js";
 export { Cache, type CacheEntry, type CacheTier } from "./cache.js";
 export { Content } from "./content.js";
 export {

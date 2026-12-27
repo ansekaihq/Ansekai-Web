@@ -213,6 +213,18 @@ Cevap bir `logout`'tan, sonra başka bir `guest`'ten sonra gelir: `aborted` fır
 #### `an upgrade that ends late doesn't rename the player who is here now`
 Eski misafirin cevabı yenisinde hiçbir şeyi değiştirmez.
 
+#### `a forgotten password is set anew with a ticket and a code, without a session`
+`forgotPassword("hero@example.com", "tr")`, `/api/players/forgot` adresine `{ email, locale: "tr" }` gönderir ve bileti verir. `resetPassword`, bileti, kodu ve parolayı `/api/players/reset` adresine gönderir ve bir şey döndürmez. Sonrasında kimse oturum açmış değildir.
+
+#### `a code that is wrong is an error with its name`
+`wrong_code` taşıyan 400, bu koda sahip bir `AnsekaiError` ile reddeder.
+
+#### `a proven email changes the player and keeps the session`
+Oturumsuz `verifyEmail`, `not_signed_in` ile reddeder. Girişten sonra bileti verir, `changeEmail` ise `{ ticket, currentCode }` döndürür ve `locale` olarak çalışma ortamının dilini gönderir. `confirmEmail`, bileti, kodu ve `currentCode`'u oturumun token'ıyla gönderir; oyuncu yenisidir, kayıtlı token kalır ve dinleyici yeni e-postayı duyar.
+
+#### `me brings what changed on another device and tells no listener`
+`me` cevabında `verified: true` vardır: `currentPlayer` ve kayıtlı oturum da bunu taşır, dinleyici ise yalnızca önceki oyuncuyu duymuştur.
+
 ### `test/browser.test.mjs` — `Connection`'ın bir tarayıcı yolunu nasıl seçtiği (webtransport / websocket / http)
 
 `dist/transport.js` içindeki `Connection`'ı doğrudan kullanır. Fikir: TCP ya da UDP olarak ayarlanmış bir modül, bunun yerine tarayıcının kullanabileceği yolları adlandırır ("browser" listesi); bağlantı bunları sırayla dener. Yardımcılar: `settle()` 10 ms bekler (başka bir yola geçiş, ilk çağrıdan sonra arka planda olur); `road(protocol, answer)` `send` ve `close` içeren sahte bir yol yapar; `opener(failing)` `{asked, open}` döndürür, burada `open(protocol)` protokolü kaydeder ve `failing` içindeyse `AnsekaiError("network_error")` fırlatır. `Connection`'ın üçüncü argümanı, bu çalışma ortamının (runtime) açabildiği yolların listesidir.

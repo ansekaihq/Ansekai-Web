@@ -46,7 +46,7 @@ Bölüm 1 [part-1.md](./part-1.md), bölüm 2 [part-2.md](./part-2.md).
 | Dosya | Ne tutar | Bağlantı |
 |---|---|---|
 | `package.json` | npm adı, sürüm, exports, scriptler, Node >= 22 | [bölüm 1](./part-1.md#packagejson--npm-paketi-açıklaması) |
-| `src/auth.ts` | oturum açma, oturumlar, tek kapı `Auth.call` | [bölüm 1](./part-1.md#srcauthts--oturum-açma-oturumlar-ve-diğer-tüm-modüllerin-çağrı-yaptığı-tek-kapı) |
+| `src/auth.ts` | oturum açma, oturumlar, unutulan parola, e-postayı kanıtlama ve değiştirme, tek kapı `Auth.call` | [bölüm 1](./part-1.md#srcauthts--oturum-açma-oturumlar-ve-diğer-tüm-modüllerin-çağrı-yaptığı-tek-kapı) |
 | `src/cache.ts` | oyunun hızlı anahtar/değer önbelleği | [bölüm 1](./part-1.md#srccachets--oyunun-hızlı-anahtardeğer-önbelleği) |
 | `src/client.ts` | `Ansekai` nesnesi, her şeyi bağlar | [bölüm 1](./part-1.md#srcclientts--ansekai-nesnesi-her-şeyin-birbirine-bağlandığı-yer) |
 | `src/content.ts` | çok dilli metinler ve uzaktan yapılandırma | [bölüm 1](./part-1.md#srccontentts--çok-dilli-metinler-ve-uzaktan-yapılandırma) |

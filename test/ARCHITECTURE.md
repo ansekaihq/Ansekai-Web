@@ -89,7 +89,7 @@ Everything is single-threaded JavaScript on one event loop. There are no locks. 
 
 | Test file | Checks |
 |---|---|
-| `auth.test.mjs` | login, session store, errors, retry, timeout, guest, upgrade |
+| `auth.test.mjs` | login, session store, errors, retry, timeout, guest, upgrade, forgotten password, proving and changing the email |
 | `browser.test.mjs` | road choice for a browser (webtransport, websocket, http) |
 | `cache.test.mjs` | cache module |
 | `content.test.mjs` | texts, remote config, etag, offline |

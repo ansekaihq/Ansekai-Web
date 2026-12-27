@@ -7,6 +7,13 @@ export type Player = {
   id: string;
   email: string | null; // Null for a guest
   guest: boolean;
+  verified?: boolean; // Proved the email with a code, a server before 1.21 doesn't say it
+};
+
+// What a change of the email needs next
+export type EmailChange = {
+  ticket: string;
+  currentCode: boolean; // The mailbox the account has now got a code too, both are needed
 };
 
 type Session = {
@@ -16,6 +23,9 @@ type Session = {
 };
 
 type SignedIn = Session;
+
+const here = () => globalThis.navigator?.language ?? "";
+
 type AuthListener = (player: Player | null) => void;
 
 // The Auth module, one instance belongs to one game
@@ -66,10 +76,41 @@ export class Auth {
     return this.keep({ idToken });
   }
 
+  // Mail a code to a player who forgot the password. The ticket belongs to this device, it comes for an address without an account too: nobody learns who plays
+  // The language is one like tr or en-US, the one of the browser by default. The mail is in English or Turkish
+  async forgotPassword(email: string, language = here()): Promise<string> {
+    const answer = (await this.connection.send({ method: "auth.forgot", params: { email, locale: language } })) as { ticket: string };
+
+    return answer.ticket;
+  }
+
+  // Set a new password with the ticket and the code of the mail. Every session of the player ends, signing in with it starts a new one
+  async resetPassword(ticket: string, code: string, password: string): Promise<void> {
+    await this.connection.send({ method: "auth.reset", params: { ticket, code, password } });
+  }
+
+  // Mail a code to the player who is signed in, confirmEmail takes it with this ticket
+  async verifyEmail(language = here()): Promise<string> {
+    const answer = (await this.call("auth.verify", { locale: language })) as { ticket: string };
+
+    return answer.ticket;
+  }
+
+  // Ask to move the account to another email. The password proves who asks, codes go to the new address and to the one the player proved before
+  changeEmail(email: string, password: string, language = here()): Promise<EmailChange> {
+    return this.call("auth.email", { email, password, locale: language }) as Promise<EmailChange>;
+  }
+
+  // Finish verifyEmail or changeEmail with the code of the mail, and the one the old address got when the change asked for it
+  // This session goes on, after a change every other one of the player ends
+  confirmEmail(ticket: string, code: string, currentCode?: string): Promise<Player> {
+    return this.keep({ ticket, code, currentCode }, "auth.confirm");
+  }
+
   // The player changed and the session goes on, unless the game signed someone else in meanwhile
-  private async keep(params: Record<string, unknown>): Promise<Player> {
+  private async keep(params: Record<string, unknown>, method = "auth.upgrade"): Promise<Player> {
     const token = await this.token();
-    const answer = (await this.call("auth.upgrade", params)) as { player: Player };
+    const answer = (await this.call(method, params)) as { player: Player };
 
     if (this.session && this.session.token === token) {
       this.session = { ...this.session, player: answer.player };
@@ -114,6 +155,13 @@ export class Auth {
 
     try {
       const answer = (await this.connection.send({ method: "auth.me", token })) as { player: Player };
+
+      // The server knows the player better, like an email that was proven on another device. Nothing happened here, so the listeners hear nothing
+      if (this.session && this.session.token === token && JSON.stringify(this.session.player) !== JSON.stringify(answer.player)) {
+        this.session = { ...this.session, player: answer.player };
+
+        await this.storage.set(this.storageKey, JSON.stringify(this.session));
+      }
 
       return answer.player;
     } catch (error) {

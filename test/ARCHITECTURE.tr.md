@@ -89,7 +89,7 @@ Her şey tek event loop üzerinde tek thread'li JavaScript'tir. Kilit yok. Sıra
 
 | Test dosyası | Neyi kontrol eder |
 |---|---|
-| `auth.test.mjs` | giriş, oturum saklama, hatalar, yeniden deneme, zaman aşımı, misafir, yükseltme |
+| `auth.test.mjs` | giriş, oturum saklama, hatalar, yeniden deneme, zaman aşımı, misafir, yükseltme, unutulan parola, e-postayı kanıtlama ve değiştirme |
 | `browser.test.mjs` | tarayıcı için yol seçimi (webtransport, websocket, http) |
 | `cache.test.mjs` | cache modülü |
 | `content.test.mjs` | metinler, uzak yapılandırma, etag, çevrimdışı |

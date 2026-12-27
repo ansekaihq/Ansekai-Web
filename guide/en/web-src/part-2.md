@@ -118,7 +118,7 @@ The calls to a room that wait for their replies, used by all its pipes over a We
 
 #### `type Route` and the `routes` table (constants)
 Maps a method name to an HTTP path and verb. All are `POST` except `auth.me` (`GET`). Methods:
-- auth: `register`, `login`, `guest`, `google`, `upgrade`, `logout`, `me` (under `/api/players/...`)
+- auth: `register`, `login`, `guest`, `google`, `upgrade`, `forgot`, `reset`, `verify`, `email`, `confirm`, `logout`, `me` (under `/api/players/...`)
 - data: `get`, `list`, `set`, `delete`, `increment` (`/api/data/...`)
 - realtime: `get`, `list`, `set`, `delete`, `sync` (`/api/realtime/...`)
 - plugins: `call` (`/api/plugins/call`)

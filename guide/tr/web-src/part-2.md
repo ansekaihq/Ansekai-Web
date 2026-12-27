@@ -118,7 +118,7 @@ Bir odaya giden ve cevabını bekleyen çağrılar, WebSocket ve WebTransport ü
 
 #### `type Route` ve `routes` tablosu (sabitler)
 Bir metot adını bir HTTP yoluna ve fiile eşler. `auth.me` (`GET`) dışında hepsi `POST`'tur. Metotlar:
-- auth: `register`, `login`, `guest`, `google`, `upgrade`, `logout`, `me` (`/api/players/...` altında)
+- auth: `register`, `login`, `guest`, `google`, `upgrade`, `forgot`, `reset`, `verify`, `email`, `confirm`, `logout`, `me` (`/api/players/...` altında)
 - data: `get`, `list`, `set`, `delete`, `increment` (`/api/data/...`)
 - realtime: `get`, `list`, `set`, `delete`, `sync` (`/api/realtime/...`)
 - plugins: `call` (`/api/plugins/call`)

@@ -48,7 +48,7 @@ Paths below are as written in the part files. The "tests" rows are in `test/`, t
 | `Ansekai/SDKs/web/examples/open-world/isles.luau` | hand-written room template | [part-1.md](part-1.md#ansekaisdkswebexamplesopen-worldislesluau--the-room-template-isles-hand-written) |
 | `Ansekai/SDKs/web/examples/open-world/serve.mjs` | static server, port 5174 | [part-1.md](part-1.md#ansekaisdkswebexamplesopen-worldservemjs--static-server) |
 | `examples/open-world/world.js` | three.js island, avatars, items, movement (class World) | [part-2.md](part-2.md#examplesopen-worldworldjs--threejs-drawing-of-the-isles-avatars-items-and-the-local-player-movement) |
-| `test/auth.test.mjs` | auth module: login, session, errors, retry, timeout, guest | [part-2.md](part-2.md#testauthtestmjs--the-auth-module-login-session-storage-errors-retry-timeout-guest) |
+| `test/auth.test.mjs` | auth module: login, session, errors, retry, timeout, guest, codes by mail | [part-2.md](part-2.md#testauthtestmjs--the-auth-module-login-session-storage-errors-retry-timeout-guest) |
 | `test/browser.test.mjs` | how Connection picks webtransport, websocket or http | [part-2.md](part-2.md#testbrowsertestmjs--how-connection-picks-a-browser-road-webtransport--websocket--http) |
 | `test/cache.test.mjs` | cache module | [part-2.md](part-2.md#testcachetestmjs--the-cache-module) |
 | `test/content.test.mjs` | localization texts and remote config | [part-2.md](part-2.md#testcontenttestmjs--localization-texts-and-remote-config-content-module) |
